@@ -163,6 +163,12 @@ class ToySync(
     }
 
     /** Read the motion of these clips ahead of time, where the mode needs it. */
+    /**
+     * The clip plays on a Cast device, not the phone: there's no sound to listen to here, so
+     * clips without a prepared track follow motion, read on the phone from the clip itself.
+     */
+    var remote = false
+
     fun prepare(gifs: List<Gif>, urlOf: (Gif) -> String) {
         val wanted = if (settings.value.toyMode == ToyMode.Off) {
             emptyList()
@@ -204,8 +210,9 @@ class ToySync(
             SyncSource.Sound -> tap.intensityAt()
             else -> when {
             timeline != null -> timeline.intensityAt(positionMs)
-            // Motion isn't read yet: a clip with sound follows that meanwhile.
-            gif.hasAudio -> tap.intensityAt()
+            // Motion isn't read yet: a clip with sound follows that meanwhile (not when casting:
+            // the phone isn't playing it).
+            gif.hasAudio && !remote -> tap.intensityAt()
             else -> null
             }
         }
@@ -219,7 +226,7 @@ class ToySync(
 
     private fun sourceFor(gif: Gif): SyncSource = when {
         settings.value.toyPrepared && prepared[gif.id] != null -> SyncSource.Prepared
-        settings.value.toyMode == ToyMode.Motion -> SyncSource.Motion
+        settings.value.toyMode == ToyMode.Motion || remote -> SyncSource.Motion
         gif.hasAudio -> SyncSource.Sound
         else -> SyncSource.MotionNoSound
     }

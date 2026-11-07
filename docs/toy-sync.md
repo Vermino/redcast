@@ -157,8 +157,11 @@ from (`toys/`):
   second of anything stopping the feed, and on pause at once.
 - A run stops by itself after 10 minutes.
 - The stop button, leaving the player, the app going to the background,
-  casting, turning the mode off and a lost Bluetooth link all stop it, and it
-  stays stopped until started again.
+  starting or ending a cast, turning the mode off and a lost Bluetooth link
+  all stop it, and it stays stopped until started again.
+- While casting, the phone is the remote: the toy follows the Cast device's
+  clip and position (`approximateStreamPosition`). There's no sound on the
+  phone then, so clips without a prepared track follow motion instead.
 - A toy is sent 0 when it connects and before the phone lets go of it.
 - Levels go out at most every 100 ms and only when they change.
 

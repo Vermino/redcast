@@ -245,20 +245,30 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     }
     LaunchedEffect(muted) { player.volume = if (muted) 0f else 1f }
 
-    // Toy sync: the toy follows only what the phone itself is playing, and stops for good
-    // (until started again) when the app leaves the screen or the TV takes over.
+    // Toy sync: the toy follows what's playing, on the phone or on the Cast device (the phone is
+    // then the remote). It stops for good (until started again) when the app leaves the screen
+    // and when casting starts or ends, since what it follows changes under it.
     val toyMode = settings.toyMode
+    val castingNow by rememberUpdatedState(casting)
+    val castGif by rememberUpdatedState(nowPlaying?.gifId?.let { id -> gifs.firstOrNull { it.id == id } })
     LaunchedEffect(toyMode) {
         if (toyMode == ToyMode.Off) return@LaunchedEffect
         while (true) {
-            toySync.tick(currentGifs.getOrNull(player.currentMediaItemIndex), player.isPlaying, player.currentPosition, tap)
+            if (castingNow) {
+                toySync.tick(castGif, cast.isPlaying(), cast.positionMs(), tap)
+            } else {
+                toySync.tick(currentGifs.getOrNull(player.currentMediaItemIndex), player.isPlaying, player.currentPosition, tap)
+            }
             delay(ToySync.TICK_MS)
         }
     }
+    var lastCasting by remember { mutableStateOf(casting) }
     LaunchedEffect(casting, lifecycleState) {
-        if (casting || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) toySync.reset()
+        toySync.remote = casting
+        if (casting != lastCasting || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) toySync.reset()
+        lastCasting = casting
     }
-    LaunchedEffect(pager.settledPage, gifs.size, toyMode, settings.motionArea) {
+    LaunchedEffect(pager.settledPage, gifs.size, toyMode, settings.motionArea, casting) {
         val page = pager.settledPage
         toySync.prepare(listOfNotNull(gifs.getOrNull(page), gifs.getOrNull(page + 1))) { it.sdUrl }
     }
@@ -378,7 +388,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                if (toyMode != ToyMode.Off && !casting) {
+                if (toyMode != ToyMode.Off) {
                     val hasPartner = settings.toyPrefs.values.any { it.enabled && it.owner == ToyOwner.Partner }
                     Column(Modifier.align(Alignment.BottomStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hasPartner && toyUi.run == ToyRun.Running) {

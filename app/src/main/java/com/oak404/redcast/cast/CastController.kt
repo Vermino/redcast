@@ -118,6 +118,12 @@ class CastController(
         castContext?.sessionManager?.endCurrentSession(true)
     }
 
+    /** Where the receiver is in the current clip, estimated between its status updates. */
+    fun positionMs(): Long = client?.approximateStreamPosition ?: 0L
+
+    /** Actually playing: not paused, buffering or between clips. */
+    fun isPlaying(): Boolean = client?.mediaStatus?.playerState == MediaStatus.PLAYER_STATE_PLAYING
+
     fun togglePlayback() {
         client?.togglePlayback()
     }
