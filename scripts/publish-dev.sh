@@ -42,19 +42,23 @@ if [ -z "$notes" ]; then
 fi
 
 ./gradlew -q :app:testDebugUnitTest :app:assembleRelease -PdevBuild="$build"
-apk_dir=$(mktemp -d)
+# Inside the checkout's ignored build folder: Windows curl can't read MSYS paths like /tmp.
+apk_dir=app/build/dev-publish
+rm -rf "$apk_dir" && mkdir -p "$apk_dir"
 trap 'rm -rf "$apk_dir"' EXIT
 apk="$apk_dir/redcast-$version.apk"
 cp app/build/outputs/apk/release/app-release.apk "$apk"
 
 body=$(python -I -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "target_commitish": sys.argv[2], "name": "Redcast " + sys.argv[3], "body": sys.argv[4], "draft": False, "prerelease": False}))' "$tag" "$sha" "$version" "$notes")
 id=$(forge-api POST "/repos/$repo/releases" "$body" | python -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+# A release without its APK is useless to the phone, so take it down again if the upload fails.
+undo() { forge-api DELETE "/repos/$repo/releases/$id" >/dev/null; forge-api DELETE "/repos/$repo/tags/$tag" >/dev/null || true; }
 
 # The token goes in a header file, not on the command line where other processes could read it.
 header="$apk_dir/auth"
 (umask 077; printf 'Authorization: token %s\n' "$(forge-token)" > "$header")
 curl -sSf -H @"$header" -F "attachment=@$apk;type=application/vnd.android.package-archive" \
-    "$api/releases/$id/assets?name=$(basename "$apk")" >/dev/null
+    "$api/releases/$id/assets?name=$(basename "$apk")" >/dev/null || { undo; echo "Upload failed; release removed." >&2; exit 1; }
 git fetch -q forge "refs/tags/$tag:refs/tags/$tag"
 echo "Published $tag ($(du -h "$apk" | cut -f1)) from $sha"
 
