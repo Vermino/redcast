@@ -25,6 +25,13 @@ if ! git branch -r --contains "$sha" | grep -q '^ *forge/'; then
     exit 1
 fi
 
+token_file="$USERPROFILE/.agent-credentials/redcast-updates-token"
+[ -n "${USERPROFILE:-}" ] || token_file="$HOME/.agent-credentials/redcast-updates-token"
+if [ ! -s "$token_file" ]; then
+    echo "No read-only update token at $token_file. Make one with setup-redcast-updates on VM 201 (homelab docs/agent-credentials.md)." >&2
+    exit 1
+fi
+
 build=$(git rev-list --count HEAD)
 base=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' app/build.gradle.kts | head -1)
 version="$base.$build"
@@ -41,7 +48,7 @@ if [ -z "$notes" ]; then
     if [ -n "$last" ]; then notes=$(git log --format='- %s' "$last..HEAD"); else notes=$(git log -1 --format='- %s'); fi
 fi
 
-./gradlew -q :app:testDebugUnitTest :app:assembleRelease -PdevBuild="$build"
+./gradlew -q :app:testDebugUnitTest :app:assembleRelease -PdevBuild="$build" -PdevUpdatesTokenFile="$token_file"
 # Inside the checkout's ignored build folder: Windows curl can't read MSYS paths like /tmp.
 apk_dir=app/build/dev-publish
 rm -rf "$apk_dir" && mkdir -p "$apk_dir"

@@ -43,7 +43,9 @@ class RedcastApp : Application() {
     val feeds by lazy { Feeds(api, library) }
     val updates by lazy {
         if (BuildConfig.DEV_UPDATES_URL.isEmpty()) Updates(http)
-        else Updates(http, BuildConfig.DEV_UPDATES_URL) { library.devUpdateToken }
+        else Updates(http, BuildConfig.DEV_UPDATES_URL) {
+            library.devUpdateToken ?: BuildConfig.DEV_UPDATES_TOKEN.ifEmpty { null }
+        }
     }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
     val toys by lazy { ToyLink(this) { library.settings.value.toyCeiling } }

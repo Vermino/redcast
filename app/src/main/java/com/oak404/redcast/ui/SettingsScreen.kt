@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import com.oak404.redcast.BuildConfig
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -484,6 +485,10 @@ private val COLUMNS = listOf(2, 3, 4)
 /** Dev builds update from the private Forgejo repo, which needs a read-only token to see. */
 @Composable
 private fun DevUpdates(viewModel: MainViewModel) {
+    if (BuildConfig.DEV_UPDATES_TOKEN.isNotEmpty()) {
+        Row("Check for updates", "From the dev builds on Forgejo") { viewModel.checkForUpdates(manual = true) }
+        return
+    }
     var editing by remember { mutableStateOf(false) }
     var hasToken by remember { mutableStateOf(viewModel.library.devUpdateToken != null) }
     Row(
