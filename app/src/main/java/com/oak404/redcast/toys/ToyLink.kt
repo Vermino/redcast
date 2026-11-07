@@ -89,6 +89,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
         /** What each motor was last sent (already capped). */
         var levels = IntArray(0)
         lateinit var poll: Runnable
+        lateinit var endTest: Runnable
 
         val model: Lovense.Model get() = Lovense.modelFor(toyType, firmware, name)
         val connected: Boolean get() = gatt != null && tx != null
@@ -260,6 +261,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
 
     private fun newLink(address: String, name: String): Link {
         val link = Link(address, name)
+        link.endTest = Runnable { if (link.connected) setLevelsOn(link, IntArray(link.model.motors.size), force = true) }
         link.poll = object : Runnable {
             var polls = 0
             override fun run() {
@@ -280,6 +282,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
 
     private fun disconnectOne(link: Link) {
         main.removeCallbacks(link.poll)
+        main.removeCallbacks(link.endTest)
         val gatt = link.gatt
         val out = link.tx
         val model = link.model
@@ -452,6 +455,17 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
         }.getOrDefault(false)
     }
 
+    /**
+     * A short buzz to check a toy is paired: half the ceiling (at least a
+     * gentle 3) for [TEST_MS], then still.
+     */
+    fun test(address: String) {
+        val link = links[address]?.takeIf { it.connected } ?: return
+        main.removeCallbacks(link.endTest)
+        setLevelsOn(link, Lovense.motorLevels(link.model, maxOf(3, ceiling() / 2)), force = false)
+        main.postDelayed(link.endTest, TEST_MS)
+    }
+
     /** Every connected toy at [level] (0-20), never above the ceiling. 0 stops them. */
     fun setLevel(level: Int) {
         for (link in links.values) {
@@ -482,6 +496,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
         private const val BATTERY_EVERY = 12
         /** Toys held at once (Android manages about seven GATT links). */
         const val MAX_TOYS = 4
+        const val TEST_MS = 2_000L
 
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val OLD_SERVICE: UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")

@@ -21,7 +21,12 @@ import kotlin.math.sqrt
 @OptIn(UnstableApi::class)
 class AudioTap : TeeAudioProcessor.AudioBufferSink {
 
-    private val follower = LoudnessFollower()
+    private var follower = LoudnessFollower()
+    private var followerResponse = LoudnessFollower.BALANCED
+
+    /** How much the toy jumps with each sound (0 steady, 1 punchy); set from any thread. */
+    @Volatile
+    var response = LoudnessFollower.BALANCED
     private val times = LongArray(HISTORY)
     private val values = FloatArray(HISTORY)
     private var head = 0
@@ -71,6 +76,10 @@ class AudioTap : TeeAudioProcessor.AudioBufferSink {
         frames += 1
         val blockFrames = sampleRate * BLOCK_MS / 1000
         if (frames < blockFrames) return
+        if (response != followerResponse) {
+            followerResponse = response
+            follower = LoudnessFollower(response)
+        }
         val rms = sqrt(sum / frames).toFloat()
         val value = follower.add(rms, frames * 1000f / sampleRate)
         sum = 0.0

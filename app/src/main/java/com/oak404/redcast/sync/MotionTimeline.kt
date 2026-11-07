@@ -20,6 +20,44 @@ fun motionEnergy(previous: FloatArray, current: FloatArray): Float {
 }
 
 /**
+ * How far the picture slid between two brightness profiles (a frame's rows
+ * or columns averaged down to [previous].size bins), in bins, with a
+ * fraction: positive when it moved towards the end. Thrusting moves a body
+ * up and down or side to side, so tracking this slide follows each stroke
+ * one way and back, where [motionEnergy] only sees that something changed.
+ */
+fun profileShift(previous: FloatArray, current: FloatArray, maxShift: Int): Float {
+    require(previous.size == current.size) { "profiles differ in size" }
+    val n = current.size
+    if (n < maxShift * 3) return 0f
+    val meanA = previous.average().toFloat()
+    val meanB = current.average().toFloat()
+    val costs = FloatArray(maxShift * 2 + 1)
+    for (shift in -maxShift..maxShift) {
+        var total = 0f
+        var pairs = 0
+        for (i in maxOf(0, -shift) until minOf(n, n - shift)) {
+            total += abs((current[i + shift] - meanB) - (previous[i] - meanA))
+            pairs++
+        }
+        costs[shift + maxShift] = total / pairs
+    }
+    var best = 0
+    for (i in costs.indices) if (costs[i] < costs[best]) best = i
+    // Between bins: the bottom of a parabola through the best and its neighbours.
+    val fraction = if (best in 1 until costs.lastIndex) {
+        val left = costs[best - 1]
+        val mid = costs[best]
+        val right = costs[best + 1]
+        val bend = left - 2 * mid + right
+        if (bend > 1e-6f) 0.5f * (left - right) / bend else 0f
+    } else {
+        0f
+    }
+    return best - maxShift + fraction
+}
+
+/**
  * A clip's motion as toy intensity (0-1) over time, built before it plays and
  * read at the player's position. [bpm] is the strongest repeating motion
  * found, or null when the clip has no steady rhythm.
@@ -50,12 +88,23 @@ class MotionTimeline(
         const val RHYTHM_STRENGTH = 0.3f
         /** Below this much change per cell (of 0-255) between frames, a clip is still, not quietly moving. */
         const val MIN_RANGE = 2f
+        /** Two seconds: slower than any stroke, so it takes out drift and pans but not strokes. */
+        const val DRIFT_STEPS = 40
+        /** A stroke smaller than this (in profile bins) is jitter, not a stroke. */
+        const val MIN_SWING = 0.6f
 
         /**
          * Build a timeline from motion [energy] measured at [timesMs] (rising)
          * over a clip [durationMs] long.
          */
-        fun build(timesMs: LongArray, energy: FloatArray, durationMs: Long): MotionTimeline {
+        fun build(
+            timesMs: LongArray,
+            energy: FloatArray,
+            durationMs: Long,
+            /** How far the picture slid up/down and sideways at each time ([profileShift]), if measured. */
+            slideY: FloatArray? = null,
+            slideX: FloatArray? = null,
+        ): MotionTimeline {
             require(timesMs.size == energy.size) { "times and energy differ in length" }
             val steps = (durationMs / STEP_MS).toInt().coerceAtLeast(1)
             if (energy.size < 2) return MotionTimeline(FloatArray(steps), null)
@@ -67,6 +116,17 @@ class MotionTimeline(
             val range = maxOf(top - floor, MIN_RANGE)
             val normal = FloatArray(steps) { ((even[it] - floor) / range).coerceIn(0f, 1f) }
 
+            val strokes = strokes(timesMs, slideY, slideX, steps)
+            if (strokes != null) {
+                // One pulse per stroke, peaking at one end of it, and harder the busier the scene.
+                val (stroke, period) = strokes
+                val envelope = movingAverage(normal, (period * 2).coerceIn(10, 40))
+                val levels = FloatArray(steps) {
+                    ((0.4f + 0.6f * envelope[it]) * (0.25f + 0.75f * stroke[it])).coerceIn(0f, 1f)
+                }
+                return MotionTimeline(levels, (60_000f / (period * STEP_MS)).roundToInt())
+            }
+
             val period = rhythmPeriod(normal)
             // Keep each stroke's pulse but smooth the flicker between frames;
             // under it, a slower envelope for how hard the scene is going overall.
@@ -77,6 +137,32 @@ class MotionTimeline(
             val levels = FloatArray(steps) { (0.5f * short[it] + 0.5f * envelope[it]).coerceIn(0f, 1f) }
             val bpm = period?.let { (60_000f / (it * STEP_MS)).roundToInt() }
             return MotionTimeline(levels, bpm)
+        }
+
+        /**
+         * The stroke position (0-1) at every step and its period in steps,
+         * from whichever direction the picture slides back and forth most
+         * regularly; null when neither has a steady rhythm.
+         */
+        internal fun strokes(timesMs: LongArray, slideY: FloatArray?, slideX: FloatArray?, steps: Int): Pair<FloatArray, Int>? {
+            val candidates = listOfNotNull(slideY, slideX).filter { it.size == timesMs.size && it.size >= 2 }
+            var best: Triple<FloatArray, Int, Float>? = null
+            for (slide in candidates) {
+                // Add up the slides into a position, then take out drift and pans over a couple of seconds.
+                val position = FloatArray(slide.size)
+                for (i in 1 until slide.size) position[i] = position[i - 1] + slide[i]
+                val even = resample(timesMs, position, steps)
+                val drift = movingAverage(even, DRIFT_STEPS)
+                val swing = FloatArray(steps) { even[it] - drift[it] }
+                val (period, strength) = rhythm(swing) ?: continue
+                if (best == null || strength > best.third) best = Triple(swing, period, strength)
+            }
+            val (swing, period) = best ?: return null
+            val low = percentile(swing, 0.05f)
+            val high = percentile(swing, 0.95f)
+            if (high - low < MIN_SWING) return null
+            val smooth = movingAverage(swing, (period / 6).coerceIn(1, 3))
+            return FloatArray(steps) { ((smooth[it] - low) / (high - low)).coerceIn(0f, 1f) } to period
         }
 
         /** Linear interpolation onto one value per step. */
@@ -118,7 +204,10 @@ class MotionTimeline(
          * The dominant period in steps, by autocorrelation: the lag at which
          * the motion best matches itself, if it matches well enough.
          */
-        internal fun rhythmPeriod(values: FloatArray): Int? {
+        internal fun rhythmPeriod(values: FloatArray): Int? = rhythm(values)?.first
+
+        /** The dominant period in steps and how strongly the signal repeats at it (0-1). */
+        internal fun rhythm(values: FloatArray): Pair<Int, Float>? {
             val minLag = (MIN_PERIOD_MS / STEP_MS).toInt()
             val maxLag = minOf((MAX_PERIOD_MS / STEP_MS).toInt(), values.size / 3)
             if (maxLag <= minLag) return null
@@ -141,7 +230,7 @@ class MotionTimeline(
                 val peak = scores[lag] >= RHYTHM_STRENGTH &&
                     scores[lag] > scores[lag - 1] &&
                     scores[lag] >= scores[lag + 1]
-                if (peak) return lag
+                if (peak) return lag to scores[lag]
             }
             return null
         }

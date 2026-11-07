@@ -70,7 +70,9 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
 
             val times = ArrayList<Long>()
             val energy = ArrayList<Float>()
-            var previous: FloatArray? = null
+            val slideY = ArrayList<Float>()
+            val slideX = ArrayList<Float>()
+            var previous: Shrunk? = null
             var lastSampledUs = Long.MIN_VALUE / 2
             val info = MediaCodec.BufferInfo()
             var inputDone = false
@@ -99,12 +101,14 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
                 val us = info.presentationTimeUs
                 if (info.size > 0 && us - lastSampledUs >= SAMPLE_GAP_US) {
                     val gridStart = System.nanoTime()
-                    val grid = codec.getOutputImage(outIndex)?.use { image -> greyGrid(image, area) }
+                    val grid = codec.getOutputImage(outIndex)?.use { image -> shrink(image, area) }
                     gridNanos += System.nanoTime() - gridStart
                     if (grid != null) {
                         previous?.let {
                             times += us / 1000
-                            energy += motionEnergy(it, grid)
+                            energy += motionEnergy(it.grid, grid.grid)
+                            slideY += profileShift(it.rows, grid.rows, MAX_SLIDE)
+                            slideX += profileShift(it.columns, grid.columns, MAX_SLIDE)
                         }
                         previous = grid
                         lastSampledUs = us
@@ -119,6 +123,8 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
                 times.toLongArray(),
                 energy.toFloatArray(),
                 maxOf(durationMs, lastUs / 1000),
+                slideY.toFloatArray(),
+                slideX.toFloatArray(),
             )
         } catch (e: IllegalStateException) {
             throw IOException("The decoder failed on this clip", e)
@@ -131,8 +137,11 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
         }
     }
 
-    /** The brightness plane, averaged down to a [GRID] by [GRID] grid over [area]. */
-    private fun greyGrid(image: android.media.Image, area: MotionArea): FloatArray {
+    /** One frame shrunk: a grey [GRID] by [GRID] grid, and its brightness per row and per column. */
+    private class Shrunk(val grid: FloatArray, val rows: FloatArray, val columns: FloatArray)
+
+    /** The brightness plane over [area], averaged down to a grid and to row and column profiles. */
+    private fun shrink(image: android.media.Image, area: MotionArea): Shrunk {
         val plane = image.planes[0]
         val buffer = plane.buffer
         val rowStride = plane.rowStride
@@ -150,6 +159,10 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
         }
         val sums = FloatArray(GRID * GRID)
         val counts = IntArray(GRID * GRID)
+        val rowSums = FloatArray(PROFILE)
+        val rowCounts = IntArray(PROFILE)
+        val columnSums = FloatArray(PROFILE)
+        val columnCounts = IntArray(PROFILE)
         // Every few pixels is plenty for a 24x24 grid.
         val step = maxOf(1, minOf(width, height) / (GRID * 4))
         var y = 0
@@ -159,18 +172,33 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
             var x = 0
             while (x < width) {
                 val cell = cellY * GRID + x * GRID / width
-                sums[cell] += (buffer.get(row + (left + x) * pixelStride).toInt() and 0xFF).toFloat()
+                val value = (buffer.get(row + (left + x) * pixelStride).toInt() and 0xFF).toFloat()
+                sums[cell] += value
                 counts[cell] += 1
+                val rowBin = y * PROFILE / height
+                val columnBin = x * PROFILE / width
+                rowSums[rowBin] += value
+                rowCounts[rowBin] += 1
+                columnSums[columnBin] += value
+                columnCounts[columnBin] += 1
                 x += step
             }
             y += step
         }
-        return FloatArray(GRID * GRID) { if (counts[it] > 0) sums[it] / counts[it] else 0f }
+        return Shrunk(
+            FloatArray(GRID * GRID) { if (counts[it] > 0) sums[it] / counts[it] else 0f },
+            FloatArray(PROFILE) { if (rowCounts[it] > 0) rowSums[it] / rowCounts[it] else 0f },
+            FloatArray(PROFILE) { if (columnCounts[it] > 0) columnSums[it] / columnCounts[it] else 0f },
+        )
     }
 
     companion object {
         private const val TAG = "RedcastMotion"
         const val GRID = 24
+        /** Rows and columns each averaged into this many bins for tracking slides. */
+        const val PROFILE = 96
+        /** The furthest a slide is looked for between frames, in bins (about 8% of the frame). */
+        const val MAX_SLIDE = 8
         const val FRAMES_PER_SECOND = 15
         private const val SAMPLE_GAP_US = 1_000_000L / FRAMES_PER_SECOND - 5_000L
         private const val TIMEOUT_US = 10_000L

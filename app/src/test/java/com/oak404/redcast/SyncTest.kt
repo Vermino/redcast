@@ -3,12 +3,15 @@ package com.oak404.redcast
 import com.oak404.redcast.sync.LoudnessFollower
 import com.oak404.redcast.sync.MotionTimeline
 import com.oak404.redcast.sync.motionEnergy
+import com.oak404.redcast.sync.profileShift
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -38,46 +41,105 @@ class SyncTest {
         }
     }
 
-    @Test
-    fun aLoudMomentAfterQuietRisesQuicklyAndFallsSlowly() {
-        val follower = LoudnessFollower()
-        follower.hold(-50f, 2_000)
-        val rising = follower.hold(-15f, 200)
-        assertTrue("rose to $rising", rising > 0.8f)
-        val easing = follower.hold(-50f, 200)
-        assertTrue("eased to $easing", easing in 0.2f..0.8f)
-        val settled = follower.hold(-50f, 2_000)
-        assertTrue("settled at $settled", settled < 0.1f)
+    /** Slaps of sound with short silent gaps, like a scene going: the lowest and highest intensity once settled. */
+    private fun LoudnessFollower.scene(loudDb: Float, seconds: Int = 8): Pair<Float, Float> {
+        var low = 1f
+        var high = 0f
+        repeat(seconds * 2) { half ->
+            val slap = hold(loudDb, 125)
+            val gap = hold(-80f, 375)
+            if (half >= 6) {
+                low = minOf(low, gap)
+                high = maxOf(high, slap)
+            }
+        }
+        return low to high
     }
 
     @Test
-    fun eachClipIsOnItsOwnScale() {
-        // A quiet clip (peaks around -40 dB) still reaches near full at its own loudest.
-        val quiet = LoudnessFollower()
-        quiet.hold(-58f, 1_000)
-        val quietPeak = quiet.hold(-40f, 300)
-        assertTrue("quiet clip peaked at $quietPeak", quietPeak > 0.8f)
-        quiet.reset()
-        assertEquals(0f, quiet.intensity, 0f)
+    fun aSceneKeepsABaseBuzzBetweenSounds() {
+        val (low, high) = LoudnessFollower(LoudnessFollower.BALANCED).scene(-25f)
+        assertTrue("dipped to $low", low > 0.15f)
+        assertTrue("peaked at $high", high > 0.5f)
     }
 
     @Test
-    fun steadySoundSettlesBelowFull() {
-        // A constant hum isn't a moan: the floor creeps up under it.
+    fun steadyJumpsLessThanPunchy() {
+        val (steadyLow, steadyHigh) = LoudnessFollower(LoudnessFollower.STEADY).scene(-25f)
+        val (punchyLow, punchyHigh) = LoudnessFollower(LoudnessFollower.PUNCHY).scene(-25f)
+        assertTrue("steady $steadyLow-$steadyHigh, punchy $punchyLow-$punchyHigh", steadyHigh - steadyLow < punchyHigh - punchyLow)
+        assertTrue(steadyLow > punchyLow)
+    }
+
+    @Test
+    fun quietAndLoudClipsFeelAlike() {
+        // The same scene 25 dB apart, like a quiet clip and a loud advert.
+        val (quietLow, quietHigh) = LoudnessFollower().scene(-48f)
+        val (loudLow, loudHigh) = LoudnessFollower().scene(-23f)
+        assertEquals(quietLow, loudLow, 0.05f)
+        assertEquals(quietHigh, loudHigh, 0.05f)
+    }
+
+    @Test
+    fun oneLoudSpikeDoesNotFlattenTheRest() {
         val follower = LoudnessFollower()
-        follower.hold(-60f, 500)
-        follower.hold(-25f, 300)
-        val later = follower.hold(-25f, 15_000)
-        assertTrue("steady sound at $later", later < 0.5f)
+        follower.scene(-30f, seconds = 3)
+        follower.hold(0f, 50) // a clipped bang
+        val (low, high) = follower.scene(-30f, seconds = 5)
+        assertTrue("after a spike, scene ran $low-$high", high > 0.45f)
+    }
+
+    @Test
+    fun itRestsOnceTheSoundStops() {
+        val follower = LoudnessFollower()
+        follower.scene(-25f, seconds = 3)
+        assertTrue(follower.hold(-90f, 3_000) < 0.05f)
     }
 
     @Test
     fun intensityStaysBetweenZeroAndOne() {
-        val follower = LoudnessFollower()
+        val follower = LoudnessFollower(LoudnessFollower.PUNCHY)
         listOf(-96f, 0f, -30f, 3f, -60f, -10f).forEach {
             val value = follower.hold(it, 300)
             assertTrue(value in 0f..1f)
         }
+    }
+
+    @Test
+    fun aSlideOfTheProfileIsMeasured() {
+        val profile = FloatArray(96) { (100 + 60 * sin(it / 6.0)).toFloat() }
+        val moved = FloatArray(96) { profile[(it - 3).coerceIn(0, 95)] }
+        assertEquals(3f, profileShift(profile, moved, 8), 0.4f)
+        assertEquals(-3f, profileShift(moved, profile, 8), 0.4f)
+        assertEquals(0f, profileShift(profile, profile, 8), 0.01f)
+    }
+
+    @Test
+    fun strokesGiveOnePulsePerStroke() {
+        // A body moving up and down every 800 ms; frame change peaks twice a stroke, position once.
+        val (times, energy) = sampled(20_000) { t -> (8 + 6 * abs(cos(2 * PI * t / 800.0))).toFloat() }
+        val slide = FloatArray(times.size) { i ->
+            val t0 = if (i == 0) 0L else times[i - 1]
+            (4 * (sin(2 * PI * times[i] / 800.0) - sin(2 * PI * t0 / 800.0))).toFloat()
+        }
+        val timeline = MotionTimeline.build(times, energy, 20_000, slideY = slide, slideX = FloatArray(times.size))
+        val bpm = timeline.bpm
+        assertNotNull(bpm)
+        assertTrue("found $bpm a minute", bpm!! in 70..80)
+        // Count the pulses between 4 s and 16 s: about 15 strokes, not 30.
+        val levels = timeline.levels
+        var pulses = 0
+        for (i in 81 until 320) if (levels[i] > levels[i - 1] && levels[i] >= levels[i + 1] && levels[i] > 0.5f) pulses++
+        assertTrue("$pulses pulses", pulses in 13..17)
+    }
+
+    @Test
+    fun noSteadySlideFallsBackToHowMuchMoves() {
+        val (times, energy) = sampled(20_000) { t -> if (t < 10_000) 1f else 20f }
+        val still = FloatArray(times.size)
+        val timeline = MotionTimeline.build(times, energy, 20_000, slideY = still, slideX = still)
+        assertTrue(timeline.intensityAt(3_000) < 0.2f)
+        assertTrue(timeline.intensityAt(16_000) > 0.8f)
     }
 
     @Test

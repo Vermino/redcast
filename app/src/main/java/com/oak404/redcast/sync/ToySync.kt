@@ -145,6 +145,7 @@ class ToySync(
      * far in. Sends the toy the level for this moment.
      */
     fun tick(gif: Gif?, playing: Boolean, positionMs: Long, tap: AudioTap) {
+        tap.response = settings.value.toyResponse.amount
         if (gif?.id != current?.id) {
             current = gif
             // A new clip starts still, whatever the last one ended on.

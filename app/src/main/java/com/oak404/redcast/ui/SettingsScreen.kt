@@ -4,8 +4,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -52,7 +60,9 @@ import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.TOY_DEFAULT_CEILING
 import com.oak404.redcast.data.TOY_MAX_LEVEL
 import com.oak404.redcast.data.ToyMode
+import com.oak404.redcast.data.ToyResponse
 import com.oak404.redcast.data.VideoQuality
+import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.ToyLink
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -186,7 +196,11 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
     }
 }
 
-/** Pair Lovense toys and choose what they follow in the player. */
+/**
+ * Pair Lovense toys and choose what they follow in the player. With no toy
+ * yet it walks through setup step by step, looking for toys by itself once
+ * Bluetooth is allowed and on; each toy found shows with its icon.
+ */
 @Composable
 private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
     val context = LocalContext.current
@@ -198,47 +212,68 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
         toys.refresh()
         toys.watch()
     }
+    val ready = status.supported && status.permitted && status.bluetoothOn
+    val setUp = status.toys.isNotEmpty()
     LaunchedEffect(Unit) {
         toys.refresh()
         toys.watch()
     }
+    // Look straight away when nothing is paired: one fewer tap.
+    LaunchedEffect(ready, setUp) {
+        if (ready && !setUp) toys.scan()
+    }
 
     Section("Toys") {
-        when {
-            !status.supported -> Row("Bluetooth LE isn't available on this phone", null)
-            !status.permitted -> Row(
-                "Allow nearby devices",
-                "Redcast needs Bluetooth to find and drive Lovense toys",
-            ) { askPermission.launch(ToyLink.permissions()) }
-            !status.bluetoothOn -> Row("Turn on Bluetooth", "Then come back here to find your toy") { toys.refresh() }
-            else -> Row(
-                if (status.scanning) "Looking for toys…" else "Find toys",
-                "Switch the toy on first. Close the Lovense app so it lets go of the toy.",
-            ) { toys.scan() }
+        if (!status.supported) {
+            Row("Bluetooth LE isn't available on this phone", null)
+            return@Section
+        }
+        if (!setUp) {
+            Step(1, "Allow Bluetooth", "So Redcast can find and drive Lovense toys", done = status.permitted) {
+                askPermission.launch(ToyLink.permissions())
+            }
+            Step(2, "Turn on Bluetooth", null, done = status.bluetoothOn) { toys.refresh() }
+            Step(3, "Switch your toy on", "Close the Lovense app first, or it keeps hold of the toy", done = status.found.isNotEmpty())
+            Step(4, "Tap your toy below", if (status.scanning) "Looking…" else "Not seeing it? Tap here to look again", done = false) {
+                if (ready) toys.scan()
+            }
         }
         status.found.forEach { found ->
-            Row("Add ${found.name}", "Nearby, signal ${found.rssi} dBm") { toys.pick(found.address) }
+            val model = Lovense.modelFor("", 0, found.name)
+            ListItem(
+                leadingContent = { AnimatedToyIcon(model.key, level = 0, ceiling = 1, active = true, size = 48.dp) },
+                headlineContent = { Text(if (model == Lovense.UNKNOWN) found.name else model.name) },
+                supportingContent = { Text("Tap to pair · ${signal(found.rssi)}") },
+                trailingContent = { Icon(Icons.Default.Add, contentDescription = "Pair ${found.name}") },
+                colors = rowColors,
+                modifier = Modifier.clickable { toys.pick(found.address) },
+            )
         }
         status.toys.forEach { toy ->
+            val connected = toy.state == "connected"
             val state = when (toy.state) {
-                "connected" -> "Connected" + (toy.battery?.let { ", battery $it%" } ?: "")
+                "connected" -> "Connected" + (toy.battery?.let { " · battery $it%" } ?: "")
                 "connecting" -> "Connecting…"
-                "lost" -> "Not connected: switch it on and it will reconnect"
+                "lost" -> "Not connected · switch it on and it reconnects"
                 else -> "Not connected"
             }
             ListItem(
-                leadingContent = {
-                    AnimatedToyIcon(toy.modelKey, level = 0, ceiling = 1, active = toy.state == "connected", size = 48.dp)
-                },
-                headlineContent = { Text(toy.modelName.takeIf { it != "Lovense toy" } ?: toy.name) },
+                leadingContent = { AnimatedToyIcon(toy.modelKey, level = 0, ceiling = 1, active = connected, size = 48.dp) },
+                headlineContent = { Text(toy.modelName.takeIf { it != Lovense.UNKNOWN.name } ?: toy.name) },
                 supportingContent = { Text(state) },
                 trailingContent = {
-                    IconButton(onClick = { toys.forget(toy.address) }) {
-                        Icon(Icons.Default.Close, contentDescription = "Forget ${toy.name}")
+                    androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = connected, onClick = { toys.test(toy.address) }) { Text("Test") }
+                        IconButton(onClick = { toys.forget(toy.address) }) {
+                            Icon(Icons.Default.Close, contentDescription = "Forget ${toy.name}")
+                        }
                     }
                 },
                 colors = rowColors,
             )
+        }
+        if (setUp && ready && status.toys.size < ToyLink.MAX_TOYS) {
+            Row(if (status.scanning) "Looking for toys…" else "Add another toy", null) { toys.scan() }
         }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
         Choices(
@@ -246,10 +281,20 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
             ToyMode.entries,
             settings.toyMode,
             ToyMode::label,
-            note = "Sound: louder moments play harder. Motion: reads each clip's movement before it plays, " +
-                "and is what silent clips use in Sound mode too. Press the toy button in the player to start.",
+            note = when (settings.toyMode) {
+                ToyMode.Off -> "Pick Sound or Motion, then tap the toy bubble in the player to start."
+                ToyMode.Sound -> "Plays harder with louder moments. Clips without sound follow motion."
+                ToyMode.Motion -> "Follows each stroke on screen, read a few seconds before the clip plays."
+            },
         ) { choice -> viewModel.updateSettings { it.copy(toyMode = choice) } }
         if (settings.toyMode != ToyMode.Off) {
+            Choices(
+                "Response",
+                ToyResponse.entries,
+                settings.toyResponse,
+                ToyResponse::label,
+                note = "Steady keeps a low buzz through a scene; Punchy jumps with every sound.",
+            ) { choice -> viewModel.updateSettings { it.copy(toyResponse = choice) } }
             Choices("Motion from", MotionArea.entries, settings.motionArea, MotionArea::label) { choice ->
                 viewModel.updateSettings { it.copy(motionArea = choice) }
             }
@@ -263,9 +308,43 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
         Row(
             "Safety",
             "The toy stops when you pause, leave the player, switch apps, cast, or lose the connection, " +
-                "and after 10 minutes. The big stop button in the player stops it at once.",
+                "and after 10 minutes. Tap the toy bubble in the player to stop it at once.",
         )
     }
+}
+
+/** One numbered setup step, ticked once done. */
+@Composable
+private fun Step(number: Int, title: String, summary: String?, done: Boolean, onClick: (() -> Unit)? = null) {
+    ListItem(
+        leadingContent = {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .background(
+                        if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (done) {
+                    Icon(Icons.Default.Check, "Done", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                } else {
+                    Text("$number", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        },
+        headlineContent = { Text(title) },
+        supportingContent = summary?.takeIf { !done }?.let { { Text(it) } },
+        colors = rowColors,
+        modifier = if (onClick != null && !done) Modifier.clickable(onClick = onClick) else Modifier,
+    )
+}
+
+private fun signal(rssi: Int): String = when {
+    rssi >= -60 -> "strong signal"
+    rssi >= -75 -> "good signal"
+    else -> "weak signal, bring it closer"
 }
 
 @Composable

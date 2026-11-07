@@ -31,6 +31,13 @@ enum class ToyMode(val label: String) {
     Motion("Motion"),
 }
 
+/** How much the toy jumps with each sound: [amount] 0 is steady, 1 punchy. */
+enum class ToyResponse(val label: String, val amount: Float) {
+    Steady("Steady", 0f),
+    Balanced("Balanced", 0.5f),
+    Punchy("Punchy", 1f),
+}
+
 /** Which part of the frame counts when following motion. */
 enum class MotionArea(val label: String) {
     Whole("Whole frame"),
@@ -53,6 +60,7 @@ data class Settings(
     /** The most the toy is ever sent (1-20); a clip's loudest moment reaches it. */
     val toyCeiling: Int = TOY_DEFAULT_CEILING,
     val motionArea: MotionArea = MotionArea.Whole,
+    val toyResponse: ToyResponse = ToyResponse.Balanced,
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
 ) {
@@ -67,6 +75,7 @@ data class Settings(
         .put("toyMode", toyMode.name)
         .put("toyCeiling", toyCeiling)
         .put("motionArea", motionArea.name)
+        .put("toyResponse", toyResponse.name)
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
 }
@@ -84,6 +93,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyMode = enumOr(json.optString("toyMode"), defaults.toyMode),
         toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
+        toyResponse = enumOr(json.optString("toyResponse"), defaults.toyResponse),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
     )

@@ -2,6 +2,14 @@ package com.oak404.redcast.ui
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -188,114 +196,139 @@ fun AnimatedToyIcon(key: String?, level: Int, ceiling: Int, active: Boolean, siz
 }
 
 /**
- * The toy's control in the player: its animated icon, what it follows and
- * how hard, and a big round button that turns it on or off in one tap, red
- * and larger while it runs so it's easy to hit without looking.
+ * The toy's control in the player, kept small: one round bubble with the
+ * toy's animated icon that is itself the on/off button, red with a level
+ * ring while it runs. A short line beside it says what it follows while
+ * running, and why it stopped when it did. With no toy paired, the bubble
+ * opens setup instead.
  */
 @Composable
-fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifier: Modifier = Modifier) {
     val running = ui.run == ToyRun.Running
+    val paired = ui.toyName != null
     val haptics = LocalHapticFeedback.current
     val following = when {
-        ui.reading -> "Reading motion…"
-        ui.failed -> "Couldn't read this clip's motion"
-        ui.source == SyncSource.Sound -> "Following sound"
-        ui.source == SyncSource.Motion -> "Following motion" + (ui.bpm?.let { ", $it a minute" } ?: "")
-        ui.source == SyncSource.MotionNoSound -> "No sound, following motion" + (ui.bpm?.let { ", $it a minute" } ?: "")
+        ui.reading -> "Reading motion"
+        ui.failed -> "Can't read motion"
+        ui.source == SyncSource.Sound -> "Sound"
+        ui.source == SyncSource.Motion -> "Motion" + (ui.bpm?.let { " · $it/min" } ?: "")
+        ui.source == SyncSource.MotionNoSound -> "No sound · motion" + (ui.bpm?.let { " · $it/min" } ?: "")
         else -> ""
     }
-    val status = when {
-        running -> following
-        ui.run == ToyRun.StoppedByYou -> "Stopped"
-        ui.run == ToyRun.TimedOut -> "Stopped after 10 minutes"
+    val note = when {
+        running -> listOf(following, "${ui.level}/${ui.ceiling}", "preview".takeIf { !ui.toyConnected })
+            .filterNot { it.isNullOrEmpty() }.joinToString(" · ")
+        !paired -> "Set up a toy"
+        ui.run == ToyRun.TimedOut -> "Stopped after 10 min"
         ui.run == ToyRun.LinkLost -> "Toy disconnected"
-        !ui.toyConnected -> if (ui.toyName != null) "Not connected" else "No toy paired"
-        else -> "Ready"
+        !ui.toyConnected -> "Not connected"
+        else -> null
     }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(
-        if (pressed) 0.9f else 1f,
+        if (pressed) 0.88f else 1f,
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "toy button press",
+        label = "toy press",
     )
-    val buttonColour by animateColorAsState(
-        if (running) Color(0xFFD32F2F) else MaterialTheme.colorScheme.primary,
+    val ring by animateColorAsState(
+        if (running) Color(0xFFE53935) else Color(0x66FFFFFF),
         tween(250),
-        label = "toy button colour",
+        label = "toy ring",
     )
-    val buttonSize by animateFloatAsState(
-        if (running) 76f else 56f,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "toy button size",
+    val fill by animateColorAsState(
+        if (running) Color(0xCC5A0F12) else Color(0x99000000),
+        tween(250),
+        label = "toy fill",
+    )
+    val shownLevel by animateFloatAsState(
+        if (running && ui.ceiling > 0) ui.level.toFloat() / ui.ceiling else 0f,
+        tween(120),
+        label = "toy level",
     )
 
-    Row(
-        modifier
-            .widthIn(max = 320.dp)
-            .background(Color(0xA6000000), RoundedCornerShape(40.dp))
-            .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
-            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AnimatedToyIcon(ui.toyKey, ui.level, ui.ceiling, active = running, size = 60.dp)
-        Column(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                ui.toyName ?: "Toy",
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                status + if (running && !ui.toyConnected) " · preview" else "",
-                color = Color(0xCCFFFFFF),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (running) {
-                val shown by animateFloatAsState(
-                    if (ui.ceiling > 0) ui.level.toFloat() / ui.ceiling else 0f,
-                    tween(120),
-                    label = "toy meter",
-                )
-                LinearProgressIndicator(
-                    progress = { shown },
-                    color = Color(0xFFFF5A5F),
-                    trackColor = Color(0x33FFFFFF),
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                )
-            }
-        }
-        Spacer(Modifier.size(4.dp))
-        FilledIconButton(
-            onClick = {
-                haptics.performHapticFeedback(if (running) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
-                onToggle()
-            },
-            interactionSource = interaction,
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = buttonColour, contentColor = Color.White),
-            modifier = Modifier
-                .size(buttonSize.dp)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(BUBBLE)
                 .scale(press)
-                .semantics { contentDescription = if (running) "Stop toy" else "Start toy" },
+                .clip(CircleShape)
+                .background(fill)
+                .border(3.dp, ring, CircleShape)
+                .clickable(interactionSource = interaction, indication = null) {
+                    if (!paired && !running) {
+                        onSetup()
+                    } else {
+                        haptics.performHapticFeedback(if (running) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                        onToggle()
+                    }
+                }
+                .semantics {
+                    contentDescription = when {
+                        running -> "Stop toy"
+                        paired -> "Start toy"
+                        else -> "Set up a toy"
+                    }
+                },
+            contentAlignment = Alignment.Center,
         ) {
+            // How hard it plays, as a ring that fills clockwise.
+            if (running) {
+                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                    drawArc(
+                        color = Color(0xFFFF6E6E),
+                        startAngle = -90f,
+                        sweepAngle = 360f * shownLevel,
+                        useCenter = false,
+                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+            AnimatedToyIcon(ui.toyKey, ui.level, ui.ceiling, active = running, size = BUBBLE - 10.dp)
+            // A small badge says what a tap does.
             AnimatedContent(
-                running,
+                targetState = when {
+                    running -> Icons.Default.Stop
+                    paired -> Icons.Default.PlayArrow
+                    else -> Icons.Default.Add
+                },
                 transitionSpec = {
                     (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith
                         (scaleOut() + fadeOut())
                 },
-                label = "toy button icon",
-            ) { on ->
+                modifier = Modifier.align(Alignment.BottomEnd),
+                label = "toy badge",
+            ) { badge ->
                 Icon(
-                    if (on) Icons.Default.Stop else Icons.Default.PlayArrow,
+                    badge,
                     contentDescription = null,
-                    modifier = Modifier.size(if (on) 40.dp else 32.dp),
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .background(if (running) Color(0xFFE53935) else MaterialTheme.colorScheme.primary, CircleShape)
+                        .padding(3.dp),
                 )
             }
         }
+        AnimatedVisibility(
+            visible = note != null,
+            enter = fadeIn() + expandHorizontally(),
+            exit = fadeOut() + shrinkHorizontally(),
+        ) {
+            Text(
+                note.orEmpty(),
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .widthIn(max = 180.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }
+
+private val BUBBLE = 64.dp

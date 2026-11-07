@@ -2,18 +2,23 @@
 
 Redcast can drive Lovense toys from the clip playing in the full-screen
 player, straight over Bluetooth LE (no Lovense app). Settings → Toys pairs a
-toy, sets its strongest level and picks what it follows; the player shows a
-start button, and while the toy runs, a big red stop button.
+toy (a numbered setup that looks for toys by itself, shows each with its
+icon, and a 2-second Test buzz), sets its strongest level and picks what it
+follows. The player shows a small toy bubble: tap it to start, tap again to
+stop at once.
 
 ## Modes
 
 **Sound.** A Media3 `TeeAudioProcessor`, added to the player's audio sink in
 `RedcastApp.createPlayer()`, hands the decoded sound to `AudioTap` on the
 playback thread. It measures loudness every 25 ms and `LoudnessFollower`
-turns it into an intensity (0-1) on the clip's own scale: it follows the
-clip's quiet floor and loud peaks, so a quiet clip still uses the whole
-range, anything under -60 dBFS is silence, rises take about 60 ms and falls
-about 350 ms. The tap sits before the volume, so muting the clip doesn't
+turns it into an intensity (0-1) on the clip's own scale: over the last 6 s
+its loud is the 97th percentile and its quiet the 20th (kept 20-30 dB apart),
+so one loud spike doesn't squash the rest and a quiet clip uses the whole
+range. Anything under -60 dBFS is silence. While a scene has sound the toy
+holds a base buzz and sounds rise from there, instead of slamming between off
+and full; the Response setting picks Steady (base 40%, slow 0.9 s fall),
+Balanced, or Punchy (base 8%, 0.3 s fall). Rises take about 70 ms. The tap sits before the volume, so muting the clip doesn't
 stop the toy. The decoded sound runs a little ahead of the speaker, so the
 player reads the intensity from 200 ms back.
 
@@ -21,12 +26,16 @@ player reads the intensity from 200 ms back.
 `MotionAnalyzer` fetches its SD file, decodes every frame on the phone's
 decoder, shrinks about 15 frames a second to a 24x24 grey grid (optionally
 only the centre 60% of the frame) and measures the change between frames,
-less any change shared by the whole frame (fades, flashes).
+less any change shared by the whole frame (fades, flashes). It also takes
+96-bin row and column brightness profiles and cross-correlates them frame to
+frame, which gives how far the picture slid up/down and sideways: summed up,
+that is the stroke position.
 `MotionTimeline` puts each clip on its own scale (its quietest tenth is
 nothing, its busiest twentieth full), finds the dominant rhythm by
-autocorrelation (one motion every 0.3-2.5 s), and blends a short smoothing
-that keeps each stroke's pulse with a slower envelope for how hard the scene
-is going. The player reads it at its own position, so it stays in step
+autocorrelation (one motion every 0.3-2.5 s). When the stroke position
+swings with a clear rhythm, the toy pulses once per stroke, scaled by how
+busy the scene is; otherwise it falls back to blending short motion energy
+with a slower envelope. The player reads it at its own position, so it stays in step
 through seeks and loops. The current and next clip are read ahead.
 
 In Sound mode a clip without sound (the API's `hasAudio`) uses motion. In

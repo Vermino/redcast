@@ -374,7 +374,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     )
                 }
                 if (toyMode != ToyMode.Off && !casting) {
-                    ToyControl(toyUi, toySync::toggle, Modifier.align(Alignment.BottomStart).padding(8.dp))
+                    ToyControl(toyUi, toySync::toggle, viewModel::openSettings, Modifier.align(Alignment.BottomStart).padding(8.dp))
                 }
                 if (paused) {
                     Icon(
