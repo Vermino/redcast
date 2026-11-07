@@ -75,8 +75,19 @@ How it reads a clip:
   the picture-to-sound offset (within 0.3 s), add a small accent, and lead
   where the picture has no clear stroke but the sound has a beat. Loudness
   joins the motion in setting how hard a scene is going.
-- Each clip's busiest moments reach the ceiling; a scene that never stops
-  never drops to nothing.
+- Strength comes from how fast and how deep the strokes go, mostly on a
+  fixed scale (0.5 frame widths a second, or strokes 0.16 frame widths
+  deep, is full), so slow sex stays gentle and hard sex runs hard in any
+  clip. Depth also sets the swing: deep thrusts go from nothing to full on
+  every hit, shallow ones ride a softer wave. In a clip that mostly strokes,
+  losing the stroke means the action stopped and the toy goes quiet within
+  half a second; only clips with no steady stroke follow any motion instead.
+
+The first owner test (2026-11-07) shaped this: a slow start and a pause both
+kept buzzing at 3-6 of 10, and deep thrusts didn't swing 0 to 10. With the
+raw readings kept (`--signals`, then `--from-signals` to fuse them again in
+seconds), the same clips now rest at 0 through the pause, swing 0-8 on the
+deep thrusts and stay at 0-3 through the slow start.
 
 It takes about 8 s a clip on a laptop CPU. Some mobile files leave the sound
 out, so it fetches the full file for sound when the API says there is some.
@@ -88,13 +99,16 @@ a pan or noise score far below the stroke threshold (0.19 against 0.86).
 Flow is measured between every frame and shared out by time: sampling 24 fps
 down to 15 first made a false 180-a-minute rhythm.
 
-On the 48 Trending clips bundled on 2026-11-07, 12 have clearly locked
+On 48 Trending clips (2026-11-07), 12 have clearly locked
 strokes, 9 partly, and 27 none the picture can show (close-ups, still
 shots, cuts), where motion level and the sound's beat lead instead. There is
 no ground truth short of feeling it: where a clip has sound, its motion rate
 matched its slap rate in 13 of 36, but only 5 clips have a clean slap beat,
 so that measure says little either way. The owner's feel test against the
-live modes is the real check.
+live modes is the real check. Intercourse clips (by tag: Doggystyle,
+Missionary, Cowgirl, Reverse Cowgirl, Riding) lock far better: 32 of 50,
+and where the sound has a clean beat the rates matched in 8 of 10. Those 50
+are what ships now, with the best 15 in a "Toy test" list in the app.
 
 Next, if it feels better: run it on a schedule for new Trending clips and
 serve the tracks from a small API instead of shipping them in the app; add

@@ -87,6 +87,17 @@ def by_tags(tags, per_tag):
     return gifs
 
 
+def by_ids(ids, tags=None):
+    token = get_json(f"{API}/v2/auth/temporary")["token"]
+    gifs = []
+    for id_ in ids:
+        gif = get_json(f"{API}/v2/gifs/{id_}", token).get("gif")
+        if gif and gif.get("urls", {}).get("sd"):
+            gif["_tag"] = (tags or {}).get(id_)
+            gifs.append(gif)
+    return gifs
+
+
 def download(url, path):
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return
@@ -249,7 +260,8 @@ def stroke_position(velocity, cuts):
         np.percentile(np.abs(position[max(0, i - int(1.5 * FPS)) : i + int(1.5 * FPS) + 1]), 90)
         for i in range(len(position))
     ])
-    return np.clip(position / (amplitude + 1e-6), -1.5, 1.5) / 1.5
+    # Each stroke's far end reaches 1, so every hit can reach the level the action calls for.
+    return np.clip(position / (amplitude + 1e-6), -1, 1)
 
 
 # ---------- sound ----------
@@ -318,34 +330,116 @@ def resample(times, values, out_times):
 
 # ---------- fusion ----------
 
-def build_track(path, duration, audio_path=None):
+# Stroke speed (frame widths a second) and depth (frame widths) that drive the toy to full.
+FULL_ACTION = 0.5
+FULL_DEPTH = 0.16
+# Under this share of a clip's usual action, the action has stopped.
+STOPPED = 0.3
+# How much of a gentle stroke's level stays between hits.
+TROUGH = 0.6
+ACCENT = 0.15
+
+
+def smooth(values, rise_s, fall_s):
+    out = np.zeros_like(values)
+    level = 0.0
+    for i, v in enumerate(values):
+        tau = rise_s if v > level else fall_s
+        level += (v - level) * (1 - np.exp(-STEP_S / tau))
+        out[i] = level
+    return out
+
+
+def stroke_depth(velocity, cuts):
+    """How far each stroke travels (frame widths), over about 1.5 s."""
+    position = np.zeros_like(velocity)
+    run = 0.0
+    for i, v in enumerate(velocity):
+        run = 0.0 if cuts[i] else run + v
+        position[i] = run
+    position -= moving_average(position, 2.0 * FPS)
+    half = int(0.75 * FPS)
+    return np.array([
+        np.percentile(position[max(0, i - half) : i + half + 1], 95)
+        - np.percentile(position[max(0, i - half) : i + half + 1], 5)
+        for i in range(len(position))
+    ]) / WIDTH
+
+
+def strength(hard):
+    """How hard to drive the toy (0-1), from how hard the action goes (1 is
+    full on the fixed scale). Mostly on that fixed scale, so slow, shallow
+    sex stays gentle and deep or fast sex runs hard in any clip, with some of
+    the clip's own scale so a calm clip still moves. When the action stops,
+    it drops to nothing within about half a second."""
+    usual = np.percentile(hard, 75)
+    fixed = np.clip(hard, 0, 1) ** 0.8
+    own = np.clip(hard / (np.percentile(hard, 95) + 1e-9), 0, 1)
+    drive = 0.7 * fixed + 0.3 * own
+    moving = np.clip((hard / (usual + 1e-9) - STOPPED) / 0.3, 0, 1)
+    return smooth(drive * moving, 0.15, 0.35)
+
+def analyse(path, audio_path=None):
+    """The raw readings of a clip, kept so the fusion can be retuned without
+    decoding it again (`--signals`)."""
     flow = read_flow(path)
     if flow is None:
-        return None, {"error": "no frames"}
+        return None
     cells, cuts, times = flow
     velocity, confidence, periods = stroke_velocity(cells)
+    signals = {
+        "velocity": velocity, "confidence": confidence, "cuts": cuts, "times": times,
+        "speed": np.sqrt((cells ** 2).sum(axis=2)).mean(axis=1),
+        "periods": np.array(periods),
+    }
+    audio = read_audio(audio_path or path)
+    if audio is not None:
+        signals["flux"], signals["db"] = audio
+    return signals
+
+
+def build_track(path, duration, audio_path=None, signals_path=None):
+    signals = analyse(path, audio_path)
+    if signals is None:
+        return None, {"error": "no frames"}
+    if signals_path:
+        np.savez_compressed(signals_path, **signals)
+    return fuse(signals, duration)
+
+
+def fuse(signals, duration):
+    velocity, confidence, cuts, times = signals["velocity"], signals["confidence"], signals["cuts"], signals["times"]
+    periods = list(signals["periods"])
+    speed = signals["speed"]
     position = stroke_position(velocity, cuts)
-    speed = np.sqrt((cells ** 2).sum(axis=2)).mean(axis=1)
 
     steps = int(np.ceil(duration / STEP_S))
     out_t = np.arange(steps) * STEP_S
     pos = resample(times, position, out_t)
     conf = resample(times, confidence, out_t)
-    motion_env = normalise(moving_average(resample(times, np.abs(velocity) + 0.3 * speed, out_t), 1.0 / STEP_S), still=0.15)
+    # How hard the action goes, in frame widths a second: the stroke's own
+    # speed where there's a stroke, all the motion on screen where there isn't.
+    per_second = FPS / WIDTH
+    stroke_speed = np.sqrt(moving_average(resample(times, velocity, out_t) ** 2, 0.6 / STEP_S)) * per_second
+    motion = moving_average(resample(times, speed, out_t), 0.6 / STEP_S) * per_second
+    depth = resample(times, stroke_depth(velocity, cuts), out_t)
+    # In a clip that mostly strokes, losing the stroke means the action
+    # stopped; only a clip without a steady stroke follows any motion instead.
+    stroking = float(np.mean(conf))
+    loose_share = (1 - conf) * (1 - stroking)
+    hard = (conf * np.clip(0.5 * stroke_speed / FULL_ACTION + 0.5 * depth / FULL_DEPTH, 0, 1.5)
+            + loose_share * motion / FULL_ACTION)
     energy = normalise(moving_average(resample(times, speed, out_t), 0.2 / STEP_S))
 
-    audio = read_audio(audio_path or path)
+    audio = (signals["flux"], signals["db"]) if "flux" in signals else None
     report = {}
     shift = 0
     sign = 1.0
     audio_conf = 0.0
     onset = np.zeros(steps)
-    env = motion_env
     if audio is not None:
         flux, db = audio
         onset = normalise(to_steps(flux, 100, steps, STEP_S), 50, 99)
-        loud = normalise(to_steps(db, 100, steps, STEP_S, np.mean), 20, 97)
-        env = 0.7 * motion_env + 0.3 * moving_average(loud, 1.0 / STEP_S)
         # Which end of the stroke is the hit, and how far the picture runs
         # from the sound: the end and offset the slaps line up with best.
         best = 0.0
@@ -363,18 +457,21 @@ def build_track(path, duration, audio_path=None):
     else:
         report.update(audio=False)
 
+    drive = strength(hard)
     hit = np.clip((1 + sign * np.roll(pos, shift)) / 2, 0, 1) ** 1.5
-    stroke_level = 0.25 + 0.75 * hit
+    # Deep strokes swing from nothing to full on every hit; shallow ones ride
+    # a softer wave.
+    trough = TROUGH * (1 - np.clip(depth / FULL_DEPTH, 0, 1))
+    stroke_level = drive * (trough + (1 - trough) * hit)
     # Where the picture has no clear stroke but the sound has a beat, the beat leads.
     beat = moving_average(onset, 0.15 / STEP_S)
     beat = beat / (beat.max() + 1e-9)
-    loose = audio_conf * beat + (1 - audio_conf) * (0.5 * energy + 0.5 * env)
-    shaped = conf * stroke_level + (1 - conf) * loose
-    level = (0.35 + 0.65 * env) * shaped + 0.2 * onset * env
-    level[env < 0.04] = 0.0
-    # The clip's busiest moments reach the ceiling, as the phone's own readings do.
-    top = np.percentile(level, 97)
-    level = np.clip(level / top, 0, 1) if top > 0.05 else level
+    loose = drive * (audio_conf * (0.4 + 0.6 * beat) + (1 - audio_conf) * (0.7 + 0.3 * energy))
+    level = conf * stroke_level + loose_share * loose + ACCENT * onset * drive
+    level = np.clip(level, 0, 1)
+    report["drive_p50"] = round(float(np.median(drive)), 2)
+    report["speed_p90"] = round(float(np.percentile(stroke_speed, 90)), 3)
+    report["depth_p90"] = round(float(np.percentile(depth, 90)), 3)
 
     period = float(np.median(periods)) if periods else None
     report.update(
@@ -391,6 +488,36 @@ def build_track(path, duration, audio_path=None):
     return [int(round(v * 100)) for v in level], report
 
 
+def rebuild(args):
+    """Fuse again from saved readings: for tuning the levels quickly."""
+    tracks, reports = {}, {}
+    if args.merge and os.path.exists(args.merge):
+        with open(args.merge) as existing:
+            tracks.update(json.load(existing).get("tracks", {}))
+    for name in sorted(os.listdir(args.signals)):
+        if not name.endswith(".npz"):
+            continue
+        id_ = name[:-4]
+        with open(os.path.join(args.signals, id_ + ".json")) as f:
+            meta = json.load(f)
+        with np.load(os.path.join(args.signals, name)) as data:
+            signals = {key: data[key] for key in data.files}
+        levels, report = fuse(signals, meta["duration"])
+        report.update(user=meta.get("user"), tag=meta.get("tag"), has_audio_api=meta.get("has_audio_api"))
+        reports[id_] = report
+        tracks[id_] = {"step": int(STEP_S * 1000), "bpm": report.get("bpm"), "levels": levels}
+    write(args, tracks, reports)
+
+
+def write(args, tracks, reports):
+    with open(args.out, "w") as out:
+        json.dump({"v": 1, "built": int(time.time()), "tracks": tracks}, out, separators=(",", ":"))
+    if args.report:
+        with open(args.report, "w") as out:
+            json.dump(reports, out, indent=1)
+    print(f"wrote {len(tracks)} tracks to {args.out}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", type=int, default=50)
@@ -400,11 +527,23 @@ def main():
     parser.add_argument("--keep", action="store_true", help="keep the downloaded clips")
     parser.add_argument("--tags", help="comma-separated tags to take clips from instead of Trending")
     parser.add_argument("--per-tag", type=int, default=10)
+    parser.add_argument("--ids-from", help="a report JSON: rebuild exactly its clips")
     parser.add_argument("--merge", help="tracks JSON to add to (its clips are kept unless rebuilt)")
+    parser.add_argument("--signals", help="folder to keep each clip's raw readings in (a few hundred KB each)")
+    parser.add_argument("--from-signals", action="store_true",
+                        help="rebuild from the readings in --signals, without fetching or decoding")
     args = parser.parse_args()
     os.makedirs(args.work, exist_ok=True)
 
-    if args.tags:
+    if args.signals:
+        os.makedirs(args.signals, exist_ok=True)
+    if args.from_signals:
+        return rebuild(args)
+    if args.ids_from:
+        with open(args.ids_from) as f:
+            old = json.load(f)
+        gifs = by_ids(list(old), {id_: r.get("tag") for id_, r in old.items()})
+    elif args.tags:
         gifs = by_tags([t.strip() for t in args.tags.split(",") if t.strip()], args.per_tag)
     else:
         gifs = trending(args.count)
@@ -423,7 +562,12 @@ def main():
             if gif.get("hasAudio") and not has_audio_stream(path) and gif["urls"].get("hd"):
                 sound_path = os.path.join(args.work, gif["id"] + "-hd.mp4")
                 download(gif["urls"]["hd"], sound_path)
-            levels, report = build_track(path, float(gif.get("duration") or 0) or 60.0, sound_path)
+            signals_path = os.path.join(args.signals, gif["id"] + ".npz") if args.signals else None
+            levels, report = build_track(path, float(gif.get("duration") or 0) or 60.0, sound_path, signals_path)
+            if signals_path:
+                with open(os.path.join(args.signals, gif["id"] + ".json"), "w") as meta:
+                    json.dump({"duration": float(gif.get("duration") or 0) or 60.0, "user": gif.get("userName"),
+                               "tag": gif.get("_tag"), "has_audio_api": bool(gif.get("hasAudio"))}, meta)
         except Exception as error:  # one bad clip shouldn't stop the batch
             levels, report = None, {"error": repr(error)}
         finally:
@@ -440,13 +584,7 @@ def main():
         if levels:
             tracks[gif["id"]] = {"step": int(STEP_S * 1000), "bpm": report.get("bpm"), "levels": levels}
         print(number, gif["id"], json.dumps(report), flush=True)
-
-    with open(args.out, "w") as out:
-        json.dump({"v": 1, "built": int(time.time()), "tracks": tracks}, out, separators=(",", ":"))
-    if args.report:
-        with open(args.report, "w") as out:
-            json.dump(reports, out, indent=1)
-    print(f"wrote {len(tracks)} tracks to {args.out}", flush=True)
+    write(args, tracks, reports)
 
 
 if __name__ == "__main__":
