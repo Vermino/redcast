@@ -53,6 +53,7 @@ data class Settings(
     /** The most the toy is ever sent (1-20); a clip's loudest moment reaches it. */
     val toyCeiling: Int = TOY_DEFAULT_CEILING,
     val motionArea: MotionArea = MotionArea.Whole,
+    val listDiscovery: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("theme", theme.name)
@@ -65,6 +66,7 @@ data class Settings(
         .put("toyMode", toyMode.name)
         .put("toyCeiling", toyCeiling)
         .put("motionArea", motionArea.name)
+        .put("listDiscovery", listDiscovery)
 }
 
 internal fun settingsFrom(json: JSONObject): Settings {
@@ -80,6 +82,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyMode = enumOr(json.optString("toyMode"), defaults.toyMode),
         toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
+        listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
     )
 }
 
