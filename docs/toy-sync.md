@@ -29,7 +29,13 @@ that keeps each stroke's pulse with a slower envelope for how hard the scene
 is going. The player reads it at its own position, so it stays in step
 through seeks and loops. The current and next clip are read ahead.
 
-In Sound mode a clip without sound (the API's `hasAudio`) uses motion.
+In Sound mode a clip without sound (the API's `hasAudio`) uses motion. In
+Motion mode a clip with sound follows its sound until its motion is read.
+
+On a Galaxy Z Fold3 (hardware `c2.qti.avc.decoder`), a 60-second clip
+(about 12 MB) downloads in about 1 s and decodes in about 6 s, of which
+shrinking the frames is a quarter of a second. Emulators are far slower
+(30-200 s on a loaded laptop) and say nothing about phones.
 
 ### How many clips have sound
 
