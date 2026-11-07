@@ -2,6 +2,7 @@ package com.oak404.redcast.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -12,18 +13,29 @@ import java.io.IOException
 data class Release(val version: String, val notes: String, val apkUrl: String, val apkBytes: Long)
 
 /**
- * Finds and fetches new versions from the project's GitHub releases. Android's installer only
- * accepts an update signed with the same key as the installed app, so a swapped file can't install.
+ * Finds and fetches new versions from the project's GitHub releases, or for dev builds from the
+ * private Forgejo repo with the person's read-only [token]. Android's installer only accepts an
+ * update signed with the same key as the installed app, so a swapped file can't install.
  */
-class Updates(private val http: OkHttpClient, private val latestUrl: String = LATEST_URL) {
+class Updates(
+    private val http: OkHttpClient,
+    private val latestUrl: String = LATEST_URL,
+    /** Set when this build follows dev builds rather than public releases. */
+    private val token: (() -> String?)? = null,
+) {
+
+    val isDev: Boolean get() = token != null
 
     suspend fun latest(): Release? = withContext(Dispatchers.IO) {
+        if (token != null && token.invoke().isNullOrBlank()) throw IOException("Add a Forgejo token to get dev builds")
         val request = Request.Builder()
             .url(latestUrl)
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", if (isDev) "application/json" else "application/vnd.github+json")
             .header("User-Agent", "Redcast")
+            .authorize(latestUrl)
             .build()
         http.newCall(request).execute().use { response ->
+            if (isDev && (response.code == 401 || response.code == 403)) throw IOException("Forgejo didn't accept the token")
             if (response.code == 404) return@withContext null
             if (!response.isSuccessful) throw IOException("Couldn't check for updates (${response.code})")
             parseRelease(JSONObject(response.body?.string().orEmpty()))
@@ -36,7 +48,7 @@ class Updates(private val http: OkHttpClient, private val latestUrl: String = LA
             dir.mkdirs()
             dir.listFiles()?.forEach { it.delete() }
             val file = File(dir, "redcast-${release.version}.apk")
-            val request = Request.Builder().url(release.apkUrl).header("User-Agent", "Redcast").build()
+            val request = Request.Builder().url(release.apkUrl).header("User-Agent", "Redcast").authorize(release.apkUrl).build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Download failed (${response.code})")
                 val body = response.body ?: throw IOException("Download failed")
@@ -62,10 +74,23 @@ class Updates(private val http: OkHttpClient, private val latestUrl: String = LA
             file
         }
 
+    /** Sends the token only to the server it belongs to, never to a host a release points at. */
+    private fun Request.Builder.authorize(url: String): Request.Builder {
+        val key = token?.invoke()?.trim()
+        if (key.isNullOrEmpty() || !sameOrigin(url, latestUrl)) return this
+        return header("Authorization", "token $key")
+    }
+
     companion object {
         const val LATEST_URL = "https://api.github.com/repos/Vermino/redcast/releases/latest"
         private const val BUFFER_BYTES = 64 * 1024
     }
+}
+
+internal fun sameOrigin(a: String, b: String): Boolean {
+    val x = a.toHttpUrl()
+    val y = b.toHttpUrl()
+    return x.scheme == y.scheme && x.host == y.host && x.port == y.port
 }
 
 /** Null for drafts, pre-releases, and releases without an APK. */

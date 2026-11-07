@@ -88,10 +88,12 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         appLock.onReturned()
+        viewModel.checkForUpdates(manual = false)
     }
 
     override fun onStop() {
         appLock.onLeftApp()
+        if (!isChangingConfigurations) viewModel.onAppHidden()
         super.onStop()
     }
 }

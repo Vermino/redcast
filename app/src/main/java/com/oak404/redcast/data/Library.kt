@@ -52,6 +52,11 @@ class Library(context: Context) {
         get() = prefs.getString(KEY_SKIPPED_VERSION, null)
         set(value) = prefs.edit().putString(KEY_SKIPPED_VERSION, value).apply()
 
+    /** Read-only Forgejo token for dev builds' updates. Stays in the app's private storage. */
+    var devUpdateToken: String?
+        get() = prefs.getString(KEY_DEV_TOKEN, null)
+        set(value) = prefs.edit().putString(KEY_DEV_TOKEN, value?.trim()?.ifEmpty { null }).apply()
+
     var swipeHintSeen: Boolean
         get() = prefs.getBoolean(KEY_SWIPE_HINT, false)
         set(value) = prefs.edit().putBoolean(KEY_SWIPE_HINT, value).apply()
@@ -175,6 +180,7 @@ class Library(context: Context) {
         const val KEY_SWIPE_HINT = "swipe_hint_seen"
         const val KEY_UPDATE_CHECK = "update_check_ms"
         const val KEY_SKIPPED_VERSION = "skipped_version"
+        const val KEY_DEV_TOKEN = "dev_update_token"
         const val MAX_HISTORY = 300
         const val MAX_SEARCHES = 20
         const val WRITE_DELAY_MS = 400L

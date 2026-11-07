@@ -95,4 +95,60 @@ class UpdatesTest {
         }
         dir.deleteRecursively()
     }
+
+    @Test
+    fun devBuildsVersionAboveTheirBase() {
+        assertTrue(isNewer("1.2-toys.16", "1.2-toys.15"))
+        assertTrue(isNewer("1.2-toys.15", "1.2-toys"))
+        assertFalse(isNewer("1.2-toys.15", "1.2-toys.15"))
+    }
+
+    @Test
+    fun devChannelSendsTheTokenToItsOwnServerOnly(): Unit = runBlocking {
+        val elsewhere = MockWebServer()
+        try {
+            val apk = elsewhere.url("/a.apk").toString()
+            server.enqueue(MockResponse().setBody(releaseJson().put("assets", JSONArray().put(
+                JSONObject().put("name", "a.apk").put("browser_download_url", apk).put("size", 3),
+            )).toString()))
+            elsewhere.enqueue(MockResponse().setBody("abc"))
+            val updates = Updates(OkHttpClient(), server.url("/latest").toString()) { "secret" }
+            val release = updates.latest()!!
+            assertEquals("token secret", server.takeRequest().getHeader("Authorization"))
+            val dir = Files.createTempDirectory("updates").toFile()
+            updates.download(release, dir) {}
+            assertNull(elsewhere.takeRequest().getHeader("Authorization"))
+            dir.deleteRecursively()
+        } finally {
+            elsewhere.shutdown()
+        }
+    }
+
+    @Test
+    fun devChannelSendsTheTokenWithItsOwnDownloads(): Unit = runBlocking {
+        server.enqueue(MockResponse().setBody("abc"))
+        val updates = Updates(OkHttpClient(), server.url("/latest").toString()) { "secret" }
+        val dir = Files.createTempDirectory("updates").toFile()
+        updates.download(Release("1.3", "", server.url("/a.apk").toString(), 3), dir) {}
+        assertEquals("token secret", server.takeRequest().getHeader("Authorization"))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun publicChannelNeverSendsAToken(): Unit = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        Updates(OkHttpClient(), server.url("/latest").toString()).latest()
+        assertNull(server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun devChannelWithoutATokenAsksForOne(): Unit = runBlocking {
+        try {
+            Updates(OkHttpClient(), server.url("/latest").toString()) { null }.latest()
+            fail("expected a failure")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("token"))
+        }
+        assertEquals(0, server.requestCount)
+    }
 }

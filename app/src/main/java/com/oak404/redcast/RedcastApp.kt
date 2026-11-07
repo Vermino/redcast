@@ -41,7 +41,10 @@ class RedcastApp : Application() {
     val api by lazy { RedgifsApi(session, http) }
     val library by lazy { Library(this) }
     val feeds by lazy { Feeds(api, library) }
-    val updates by lazy { Updates(http) }
+    val updates by lazy {
+        if (BuildConfig.DEV_UPDATES_URL.isEmpty()) Updates(http)
+        else Updates(http, BuildConfig.DEV_UPDATES_URL) { library.devUpdateToken }
+    }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
     val toys by lazy { ToyLink(this) { library.settings.value.toyCeiling } }
     val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }

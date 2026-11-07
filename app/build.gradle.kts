@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// scripts/publish-dev.sh passes -PdevBuild=N for builds that update themselves from the private
+// Forgejo repo. Builds without it follow the public GitHub releases.
+val devBuild = (findProperty("devBuild") as String?)?.toInt()
+// Dev builds sit far above public version codes, so a public release can't install over one.
+val devCodeBase = 1000
+val devUpdatesUrl = "https://forge.404oak.com/api/v1/repos/Vermino/redcast/releases/latest"
+
 android {
     namespace = "com.oak404.redcast"
     compileSdk = 37
@@ -13,6 +20,11 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "1.2-toys"
+        if (devBuild != null) {
+            versionCode = devCodeBase + devBuild
+            versionName = "$versionName.$devBuild"
+        }
+        buildConfigField("String", "DEV_UPDATES_URL", "\"${if (devBuild != null) devUpdatesUrl else ""}\"")
     }
 
     buildTypes {
@@ -29,7 +41,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

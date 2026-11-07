@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -34,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -44,12 +46,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -177,10 +181,15 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
             Section("About") {
                 val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
                 Row("Redcast $version", "Unofficial and open source. Not affiliated with RedGIFs.")
-                Row("Check for updates", "From the releases on GitHub") { viewModel.checkForUpdates(manual = true) }
+                if (viewModel.devUpdates) {
+                    DevUpdates(viewModel)
+                } else {
+                    Row("Check for updates", "From the releases on GitHub") { viewModel.checkForUpdates(manual = true) }
+                }
                 Toggle(
                     "Check automatically",
-                    "Look for a new version when Redcast opens. You choose whether to install it.",
+                    if (viewModel.devUpdates) "Download new dev builds when Redcast opens and install them when you leave it."
+                    else "Look for a new version when Redcast opens. You choose whether to install it.",
                     settings.checkForUpdates,
                 ) { on -> viewModel.updateSettings { it.copy(checkForUpdates = on) } }
                 if (Links.SUPPORT.isNotEmpty()) {
@@ -471,3 +480,58 @@ private fun <T> Choices(
 }
 
 private val COLUMNS = listOf(2, 3, 4)
+
+/** Dev builds update from the private Forgejo repo, which needs a read-only token to see. */
+@Composable
+private fun DevUpdates(viewModel: MainViewModel) {
+    var editing by remember { mutableStateOf(false) }
+    var hasToken by remember { mutableStateOf(viewModel.library.devUpdateToken != null) }
+    Row(
+        "Dev updates token",
+        if (hasToken) "Set. Tap to change or remove it." else "Paste a read-only Forgejo token to get dev builds",
+    ) { editing = true }
+    Row("Check for updates", "From the dev builds on Forgejo") { viewModel.checkForUpdates(manual = true) }
+    if (editing) {
+        var text by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Forgejo token") },
+            text = {
+                Column {
+                    Text(
+                        "On forge.404oak.com: Settings → Applications → Generate token, with read access to repositories only.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it.trim() },
+                        singleLine = true,
+                        placeholder = { Text(if (hasToken) "Leave empty to keep the current one" else "Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (text.isNotEmpty()) {
+                        viewModel.library.devUpdateToken = text
+                        hasToken = true
+                        viewModel.checkForUpdates(manual = true)
+                    }
+                    editing = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                if (hasToken) {
+                    TextButton(onClick = {
+                        viewModel.library.devUpdateToken = null
+                        hasToken = false
+                        editing = false
+                    }) { Text("Remove") }
+                }
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            },
+        )
+    }
+}

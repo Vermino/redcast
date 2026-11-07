@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings as AndroidSettings
-import androidx.core.content.FileProvider
 import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -21,6 +20,7 @@ import com.oak404.redcast.data.FeedSource
 import com.oak404.redcast.data.Gif
 import com.oak404.redcast.data.Profile
 import com.oak404.redcast.data.Release
+import com.oak404.redcast.data.SelfInstaller
 import com.oak404.redcast.data.isNewer
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.Signal
@@ -80,6 +80,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var updateProgress by mutableStateOf<Float?>(null)
         private set
+    /** A dev build that downloaded itself and waits to be installed. */
+    var updateReady by mutableStateOf<java.io.File?>(null)
+        private set
+    private val installer = SelfInstaller(application)
+    /** Whether this build updates from the private Forgejo repo. */
+    val devUpdates: Boolean get() = app.updates.isDev
+    private var checkingForUpdates = false
     var autoscroll by mutableStateOf(true)
 
     /** Set when the sleep timer runs out; the phone player stays paused until it clears. */
@@ -121,7 +128,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var suggestJob: Job? = null
 
     init {
-        checkForUpdates(manual = false)
         // Clips picked to try prepared toy tracks on.
         viewModelScope.launch(Dispatchers.IO) {
             app.prepared.testList?.let { library.seedList(it.name, it.gifs, it.built) }
@@ -214,25 +220,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openHistory() = openListing(FeedSource.History)
 
-    /** On launch at most every few hours (if allowed), or whenever the person asks. */
+    /**
+     * When Redcast comes to the front, at most every few hours (if allowed), or whenever the person
+     * asks. Dev builds check more often and download a new build on their own.
+     */
     fun checkForUpdates(manual: Boolean) {
         val now = System.currentTimeMillis()
-        if (!manual && (!library.settings.value.checkForUpdates || now - library.lastUpdateCheckMs < UPDATE_CHECK_EVERY_MS)) {
+        val every = if (app.updates.isDev) DEV_UPDATE_CHECK_EVERY_MS else UPDATE_CHECK_EVERY_MS
+        if (!manual && (!library.settings.value.checkForUpdates || now - library.lastUpdateCheckMs < every)) {
             return
         }
+        if (checkingForUpdates || updateProgress != null) return
+        checkingForUpdates = true
         viewModelScope.launch {
             try {
                 val release = app.updates.latest()
                 library.lastUpdateCheckMs = now
                 val newer = release != null && isNewer(release.version, installedVersion())
                 when {
-                    newer && (manual || release.version != library.skippedVersion) -> update = release
+                    newer && app.updates.isDev -> prepareDevUpdate(release!!, manual)
+                    newer && (manual || release!!.version != library.skippedVersion) -> update = release
                     manual -> _message.value = "Redcast is up to date"
                 }
             } catch (e: IOException) {
                 if (manual) _message.value = e.message
+            } finally {
+                checkingForUpdates = false
             }
         }
+    }
+
+    /** Fetches a dev build in the background, then offers to restart into it. */
+    private suspend fun prepareDevUpdate(release: Release, manual: Boolean) {
+        if (updateReady != null && update?.version == release.version) {
+            if (manual) update = release
+            return
+        }
+        val context = getApplication<Application>()
+        if (manual) {
+            update = release
+            updateProgress = 0f
+        }
+        try {
+            updateReady = app.updates.download(release, java.io.File(context.cacheDir, "updates")) {
+                if (manual) viewModelScope.launch { updateProgress = it }
+            }
+            update = release
+        } finally {
+            updateProgress = null
+        }
+    }
+
+    /** A dev build that is ready goes in while Redcast is out of sight, unless it's casting. */
+    fun onAppHidden() {
+        val file = updateReady ?: return
+        if (!app.updates.isDev || cast.deviceName.value != null || !installer.canUpdateSilently()) return
+        install(file)
     }
 
     fun dismissUpdate() {
@@ -244,7 +287,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         update = null
     }
 
-    /** Downloads the release and hands it to Android's installer, which asks the person to confirm. */
+    /**
+     * Downloads the release if needed and hands it to Android's installer. It asks the person to
+     * confirm unless Redcast installed itself last time.
+     */
     fun installUpdate() {
         val release = update ?: return
         val context = getApplication<Application>()
@@ -256,24 +302,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
+        updateReady?.let {
+            install(it)
+            return
+        }
         updateProgress = 0f
         viewModelScope.launch {
             try {
-                val file = app.updates.download(release, java.io.File(context.cacheDir, "updates")) {
+                install(app.updates.download(release, java.io.File(context.cacheDir, "updates")) {
                     viewModelScope.launch { updateProgress = it }
-                }
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
-                context.startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-                update = null
+                })
             } catch (e: IOException) {
                 _message.value = e.message
             } finally {
                 updateProgress = null
             }
+        }
+    }
+
+    private fun install(file: java.io.File) {
+        try {
+            installer.install(file)
+            update = null
+            updateReady = null
+        } catch (e: IOException) {
+            _message.value = "Update didn't install: ${e.message}"
+        } catch (e: SecurityException) {
+            _message.value = "Update didn't install: ${e.message}"
         }
     }
 
@@ -519,6 +574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val KEPT_LIST = "Kept"
         const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
+        const val DEV_UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000L
         const val CREATOR_ORDER = "latest"
         const val MAX_FOLLOWING_PAGES = 10
         const val SEED_LIKES = 80
