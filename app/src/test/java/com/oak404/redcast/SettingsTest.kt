@@ -3,7 +3,9 @@ package com.oak404.redcast
 import com.oak404.redcast.data.AppTheme
 import com.oak404.redcast.data.FeedLayout
 import com.oak404.redcast.data.Gif
+import com.oak404.redcast.data.MotionArea
 import com.oak404.redcast.data.Settings
+import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.data.VideoQuality
 import com.oak404.redcast.data.aspectRatio
 import com.oak404.redcast.data.pushRecent
@@ -29,6 +31,21 @@ class SettingsTest {
         val read = settingsFrom(JSONObject().put("theme", "Neon").put("columns", 9))
         assertEquals(AppTheme.System, read.theme)
         assertEquals(4, read.columns)
+    }
+
+    @Test
+    fun toySettingsSurviveASaveAndRead() {
+        val settings = Settings(toyMode = ToyMode.Motion, toyCeiling = 14, motionArea = MotionArea.Center)
+        assertEquals(settings, settingsFrom(JSONObject(settings.toJson().toString())))
+    }
+
+    @Test
+    fun toysAreOffAtHalfPowerUntilChosenAndTheCeilingStaysInRange() {
+        val fresh = settingsFrom(JSONObject())
+        assertEquals(ToyMode.Off, fresh.toyMode)
+        assertEquals(10, fresh.toyCeiling)
+        assertEquals(20, settingsFrom(JSONObject().put("toyCeiling", 99)).toyCeiling)
+        assertEquals(1, settingsFrom(JSONObject().put("toyCeiling", -4)).toyCeiling)
     }
 
     @Test

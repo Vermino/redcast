@@ -9,7 +9,11 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.oak404.redcast.auth.Session
 import com.oak404.redcast.cast.CastController
@@ -17,6 +21,9 @@ import com.oak404.redcast.cast.CastRelay
 import com.oak404.redcast.data.Feeds
 import com.oak404.redcast.data.Library
 import com.oak404.redcast.data.RedgifsApi
+import com.oak404.redcast.sync.AudioTap
+import com.oak404.redcast.sync.MotionAnalyzer
+import com.oak404.redcast.toys.ToyLink
 import kotlinx.coroutines.MainScope
 import okhttp3.OkHttpClient
 import java.io.File
@@ -32,6 +39,8 @@ class RedcastApp : Application() {
     val library by lazy { Library(this) }
     val feeds by lazy { Feeds(api, library) }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
+    val toys by lazy { ToyLink(this) { library.settings.value.toyCeiling } }
+    val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }
 
     @get:OptIn(UnstableApi::class)
     private val videoCache by lazy {
@@ -42,13 +51,26 @@ class RedcastApp : Application() {
         )
     }
 
+    /** The phone's player; [tap], if given, hears every clip's decoded sound for toy sync. */
     @OptIn(UnstableApi::class)
-    fun createPlayer(): ExoPlayer {
+    fun createPlayer(tap: AudioTap? = null): ExoPlayer {
         val dataSource = CacheDataSource.Factory()
             .setCache(videoCache)
             .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(http))
-        return ExoPlayer.Builder(this)
+        val builder = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+        if (tap != null) builder.setRenderersFactory(TappedRenderersFactory(this, tap))
+        return builder.build()
+    }
+
+    @OptIn(UnstableApi::class)
+    private class TappedRenderersFactory(context: Context, private val tap: AudioTap) : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioOutputPlaybackParams: Boolean,
+        ): AudioSink = DefaultAudioSink.Builder(context)
+            .setAudioProcessors(arrayOf(TeeAudioProcessor(tap)))
             .build()
     }
 

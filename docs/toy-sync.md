@@ -1,0 +1,91 @@
+# Toy sync
+
+Redcast can drive Lovense toys from the clip playing in the full-screen
+player, straight over Bluetooth LE (no Lovense app). Settings → Toys pairs a
+toy, sets its strongest level and picks what it follows; the player shows a
+start button, and while the toy runs, a big red stop button.
+
+## Modes
+
+**Sound.** A Media3 `TeeAudioProcessor`, added to the player's audio sink in
+`RedcastApp.createPlayer()`, hands the decoded sound to `AudioTap` on the
+playback thread. It measures loudness every 25 ms and `LoudnessFollower`
+turns it into an intensity (0-1) on the clip's own scale: it follows the
+clip's quiet floor and loud peaks, so a quiet clip still uses the whole
+range, anything under -60 dBFS is silence, rises take about 60 ms and falls
+about 350 ms. The tap sits before the volume, so muting the clip doesn't
+stop the toy. The decoded sound runs a little ahead of the speaker, so the
+player reads the intensity from 200 ms back.
+
+**Motion.** RedGIFs clips are a minute at most, so before a clip plays
+`MotionAnalyzer` fetches its SD file, decodes every frame on the phone's
+decoder, shrinks about 15 frames a second to a 24x24 grey grid (optionally
+only the centre 60% of the frame) and measures the change between frames,
+less any change shared by the whole frame (fades, flashes).
+`MotionTimeline` puts each clip on its own scale (its quietest tenth is
+nothing, its busiest twentieth full), finds the dominant rhythm by
+autocorrelation (one motion every 0.3-2.5 s), and blends a short smoothing
+that keeps each stroke's pulse with a slower envelope for how hard the scene
+is going. The player reads it at its own position, so it stays in step
+through seeks and loops. The current and next clip are read ahead.
+
+In Sound mode a clip without sound (the API's `hasAudio`) uses motion.
+
+### How many clips have sound
+
+Measured 2026-11-07 on 84 Trending clips: 90% have an audio track, and the
+API's `hasAudio` flag matched every file checked with ffprobe. Loudness
+varies far more than presence: average levels ran from -68 to -12 dBFS, and
+several tracks are near-silent room tone, which is why the follower adapts
+per clip.
+
+## Safety
+
+The rules come from Chronicle's ToyLink, whose Lovense code this is ported
+from (`toys/`):
+
+- Every level is capped at the ceiling, half power (10 of 20) unless changed,
+  in `ToyGovernor` and again in `ToyLink` before anything is written. A
+  clip's loudest or busiest moment reaches the ceiling, never more.
+- Nothing reaches a toy until the viewer presses start in the player.
+- A level only holds while fresh readings arrive: the toy goes quiet within a
+  second of anything stopping the feed, and on pause at once.
+- A run stops by itself after 10 minutes.
+- The stop button, leaving the player, the app going to the background,
+  casting, turning the mode off and a lost Bluetooth link all stop it, and it
+  stays stopped until started again.
+- A toy is sent 0 when it connects and before the phone lets go of it.
+- Levels go out at most every 100 ms and only when they change.
+
+## Limits
+
+- Sound can't tell a moan from music: a loud soundtrack drives the toy too.
+- Motion is any change on screen: camera moves and cuts count as motion.
+  The centre-only option helps when the action is framed in the middle.
+- The 200 ms sound offset is a fixed estimate of the phone's audio buffer.
+- Only Lovense toys. Chronicle's Kiiroo and Magic Motion code wasn't brought
+  over: it's still unchecked on real toys there.
+
+## Recognising acts (not built)
+
+Following what is happening, not just how much moves, would need a
+classifier on short video windows:
+
+- **Model.** A small video model (for example a MoViNet-A0/A1 or an X3D-XS
+  style network, 2-5 M parameters) fine-tuned to a handful of classes
+  (thrusting, oral, hand, grinding, idle, cut/transition), run on 8-16
+  frames at 172 px, int8-quantised for TensorFlow Lite or ONNX Runtime with
+  NNAPI/GPU. On a recent phone that's roughly 20-60 ms per window, so a
+  60-second clip at two windows a second takes a few seconds, the same
+  budget as the motion pass.
+- **Data.** The hard part. Several thousand labelled clip segments per class,
+  hand-labelled with start/end times, plus negatives. No public dataset fits,
+  and labelling adult content needs consent-safe sourcing and a clear
+  policy. Funscript-style community stroke scripts could supply timing
+  labels for the stroke rhythm itself.
+- **Use.** The class would choose a pattern (steady build for grinding,
+  stroke-locked pulses for thrusting) and the motion energy would still set
+  timing and strength, so a wrong label degrades to today's behaviour.
+- **Cost.** App size grows by 5-15 MB; inference stays on the phone, as all
+  of this does. Expect weeks of labelling and training before it beats the
+  plain motion follower.

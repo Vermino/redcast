@@ -51,6 +51,14 @@ class ParsingTest {
     }
 
     @Test
+    fun readsWhetherAClipHasSoundAndKeepsItInSavedLists() {
+        val loud = parseGif(gifJson().put("hasAudio", true))!!
+        assertTrue(loud.hasAudio)
+        assertFalse(parseGif(gifJson())!!.hasAudio)
+        assertTrue(parseGif(loud.toJson())!!.hasAudio)
+    }
+
+    @Test
     fun aLikeNamesItsFeedAndPosition() {
         val body = likeBody(FeedSource.Tag("Cute"), 3)
         assertEquals("tag-gifs", body.getString("source"))

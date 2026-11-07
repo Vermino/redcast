@@ -16,6 +16,8 @@ data class Gif(
     val height: Int = 0,
     val likes: Long = 0,
     val promoted: Boolean = false,
+    /** Whether the file carries a sound track; many clips are silent. */
+    val hasAudio: Boolean = false,
 ) {
     /** The API's own shape, so saved lists can be read back with [parseGif]. */
     fun toJson(): JSONObject = JSONObject()
@@ -27,6 +29,7 @@ data class Gif(
         .put("height", height)
         .put("likes", likes)
         .put("promoted", promoted)
+        .put("hasAudio", hasAudio)
         .put("tags", JSONArray(tags))
         .put(
             "urls",
@@ -153,6 +156,7 @@ internal fun parseGif(json: JSONObject): Gif? {
         height = json.optInt("height"),
         likes = json.optLong("likes"),
         promoted = json.optBoolean("promoted", false),
+        hasAudio = json.optBoolean("hasAudio", false),
     )
 }
 

@@ -24,6 +24,23 @@ enum class FeedLayout(val label: String) {
     List("List"),
 }
 
+/** What a paired toy follows in the player. */
+enum class ToyMode(val label: String) {
+    Off("Off"),
+    Sound("Sound"),
+    Motion("Motion"),
+}
+
+/** Which part of the frame counts when following motion. */
+enum class MotionArea(val label: String) {
+    Whole("Whole frame"),
+    Center("Centre"),
+}
+
+/** Toy levels run 0-20; half power until the viewer says otherwise. */
+const val TOY_MAX_LEVEL = 20
+const val TOY_DEFAULT_CEILING = 10
+
 data class Settings(
     val theme: AppTheme = AppTheme.System,
     val quality: VideoQuality = VideoQuality.Auto,
@@ -32,6 +49,10 @@ data class Settings(
     val defaultTab: String = "Mix",
     val showPromoted: Boolean = true,
     val swipeToCurate: Boolean = true,
+    val toyMode: ToyMode = ToyMode.Off,
+    /** The most the toy is ever sent (1-20); a clip's loudest moment reaches it. */
+    val toyCeiling: Int = TOY_DEFAULT_CEILING,
+    val motionArea: MotionArea = MotionArea.Whole,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("theme", theme.name)
@@ -41,6 +62,9 @@ data class Settings(
         .put("defaultTab", defaultTab)
         .put("showPromoted", showPromoted)
         .put("swipeToCurate", swipeToCurate)
+        .put("toyMode", toyMode.name)
+        .put("toyCeiling", toyCeiling)
+        .put("motionArea", motionArea.name)
 }
 
 internal fun settingsFrom(json: JSONObject): Settings {
@@ -53,6 +77,9 @@ internal fun settingsFrom(json: JSONObject): Settings {
         defaultTab = json.optString("defaultTab").ifEmpty { defaults.defaultTab },
         showPromoted = json.optBoolean("showPromoted", defaults.showPromoted),
         swipeToCurate = json.optBoolean("swipeToCurate", defaults.swipeToCurate),
+        toyMode = enumOr(json.optString("toyMode"), defaults.toyMode),
+        toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
+        motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
     )
 }
 

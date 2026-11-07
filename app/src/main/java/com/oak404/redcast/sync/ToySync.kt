@@ -1,0 +1,214 @@
+package com.oak404.redcast.sync
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.oak404.redcast.data.Gif
+import com.oak404.redcast.data.MotionArea
+import com.oak404.redcast.data.Settings
+import com.oak404.redcast.data.ToyMode
+import com.oak404.redcast.toys.Scheduler
+import com.oak404.redcast.toys.ToyGovernor
+import com.oak404.redcast.toys.ToyLink
+import com.oak404.redcast.toys.ToyRun
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+
+/** Where the level for the clip on screen comes from. */
+enum class SyncSource {
+    Sound,
+    Motion,
+    /** Sound mode, but this clip is silent. */
+    MotionNoSound,
+}
+
+data class ToySyncUi(
+    val mode: ToyMode = ToyMode.Off,
+    val run: ToyRun = ToyRun.Idle,
+    val level: Int = 0,
+    val ceiling: Int = 0,
+    val source: SyncSource? = null,
+    /** Motion is still being read for this clip. */
+    val reading: Boolean = false,
+    /** Motion couldn't be read for this clip. */
+    val failed: Boolean = false,
+    val bpm: Int? = null,
+    val toyConnected: Boolean = false,
+)
+
+/**
+ * Drives the paired toys from the full-screen player: from the clip's sound
+ * ([AudioTap]) or its motion ([MotionAnalyzer], read before the clip plays),
+ * through the [ToyGovernor]'s caps and timers, to the [ToyLink].
+ *
+ * The player calls [tick] about [TICK_MS] with what's on screen; nothing
+ * reaches a toy until the viewer presses start, and pausing, leaving the
+ * app or the player, casting and a dropped link all stop it.
+ */
+class ToySync(
+    private val toys: ToyLink,
+    private val analyzer: MotionAnalyzer,
+    private val settings: StateFlow<Settings>,
+    private val scope: CoroutineScope,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val scheduler = object : Scheduler {
+        override fun post(delayMs: Long, task: Runnable) {
+            main.postDelayed(task, delayMs)
+        }
+
+        override fun cancel(task: Runnable) {
+            main.removeCallbacks(task)
+        }
+    }
+    private val governor = ToyGovernor(
+        scheduler,
+        SystemClock::elapsedRealtime,
+        { settings.value.toyCeiling },
+        { level -> toys.setLevel(level) },
+        onChange = { publish() },
+    )
+
+    private val _ui = MutableStateFlow(ToySyncUi())
+    val ui: StateFlow<ToySyncUi> = _ui.asStateFlow()
+
+    /** Timelines read so far, by clip and area; a few clips' worth. */
+    private val timelines = object : LinkedHashMap<String, MotionTimeline>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MotionTimeline>) = size > KEEP_TIMELINES
+    }
+    private val failed = HashSet<String>()
+    private val reading = HashMap<String, Job>()
+    /** One clip at a time, so the one on screen isn't slowed by the next. */
+    private val decoder = Mutex()
+    private var current: Gif? = null
+    private var lastMode = settings.value.toyMode
+
+    init {
+        toys.onLinkLost = { governor.linkLost() }
+        scope.launch {
+            settings.collect { now ->
+                if (now.toyMode != lastMode) {
+                    lastMode = now.toyMode
+                    governor.reset()
+                }
+                governor.recap()
+                publish()
+            }
+        }
+        scope.launch { toys.status.collect { publish() } }
+    }
+
+    /** The big button: start following, or stop. */
+    fun toggle() {
+        if (governor.run == ToyRun.Running) governor.stopByYou() else start()
+    }
+
+    fun start() {
+        if (settings.value.toyMode == ToyMode.Off) return
+        governor.start()
+    }
+
+    fun stop() = governor.stopByYou()
+
+    /** The app left the screen, the phone started casting, or the player closed: stop and forget the run. */
+    fun reset() = governor.reset()
+
+    fun release() {
+        governor.reset()
+        toys.onLinkLost = null
+        reading.values.forEach { it.cancel() }
+        reading.clear()
+    }
+
+    /** Read the motion of these clips ahead of time, where the mode needs it. */
+    fun prepare(gifs: List<Gif>, urlOf: (Gif) -> String) {
+        val wanted = if (settings.value.toyMode == ToyMode.Off) emptyList() else gifs.filter { sourceFor(it) != SyncSource.Sound }
+        // Clips scrolled past aren't worth reading any more.
+        val keys = wanted.map { key(it) }.toSet()
+        reading.filterKeys { it !in keys }.values.forEach { it.cancel() }
+        wanted.forEach { read(it, urlOf(it)) }
+    }
+
+    /**
+     * What's on screen now: the clip, whether the phone is playing it and how
+     * far in. Sends the toy the level for this moment.
+     */
+    fun tick(gif: Gif?, playing: Boolean, positionMs: Long, tap: AudioTap) {
+        if (gif?.id != current?.id) {
+            current = gif
+            // A new clip starts still, whatever the last one ended on.
+            governor.quiet()
+        }
+        if (governor.run != ToyRun.Running || gif == null) return publish()
+        if (!playing) {
+            governor.quiet()
+            return publish()
+        }
+        val timeline = timelines[key(gif)]
+        val intensity = when {
+            sourceFor(gif) == SyncSource.Sound -> tap.intensityAt()
+            timeline != null -> timeline.intensityAt(positionMs)
+            // Motion isn't read yet: a clip with sound follows that meanwhile.
+            gif.hasAudio -> tap.intensityAt()
+            else -> null
+        }
+        // Nothing to follow yet (buffering, still reading): the governor goes quiet by itself.
+        if (intensity != null) governor.feed(intensity)
+        publish()
+    }
+
+    private fun sourceFor(gif: Gif): SyncSource = when {
+        settings.value.toyMode == ToyMode.Motion -> SyncSource.Motion
+        gif.hasAudio -> SyncSource.Sound
+        else -> SyncSource.MotionNoSound
+    }
+
+    private fun key(gif: Gif, area: MotionArea = settings.value.motionArea) = "${gif.id}/${area.name}"
+
+    private fun read(gif: Gif, url: String) {
+        val key = key(gif)
+        if (key in timelines || key in failed || reading[key]?.isActive == true) return
+        reading[key] = scope.launch {
+            try {
+                decoder.withLock { timelines[key] = analyzer.analyze(url, settings.value.motionArea) }
+            } catch (_: IOException) {
+                failed += key
+            } finally {
+                // A read cancelled and started again since belongs to its new job.
+                if (reading[key] === coroutineContext[Job]) reading.remove(key)
+                publish()
+            }
+        }
+        publish()
+    }
+
+    private fun publish() {
+        val gif = current
+        val source = gif?.let(::sourceFor)
+        val key = gif?.let { key(it) }
+        val motion = source != null && source != SyncSource.Sound
+        _ui.value = ToySyncUi(
+            mode = settings.value.toyMode,
+            run = governor.run,
+            level = governor.level,
+            ceiling = settings.value.toyCeiling,
+            source = source,
+            reading = motion && reading[key]?.isActive == true,
+            failed = motion && key in failed,
+            bpm = if (motion) timelines[key]?.bpm else null,
+            toyConnected = toys.status.value.connected,
+        )
+    }
+
+    companion object {
+        const val TICK_MS = 50L
+        private const val KEEP_TIMELINES = 8
+    }
+}

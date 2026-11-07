@@ -29,11 +29,16 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -42,7 +47,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oak404.redcast.data.AppTheme
 import com.oak404.redcast.data.FeedLayout
+import com.oak404.redcast.data.MotionArea
+import com.oak404.redcast.data.Settings
+import com.oak404.redcast.data.TOY_DEFAULT_CEILING
+import com.oak404.redcast.data.TOY_MAX_LEVEL
+import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.data.VideoQuality
+import com.oak404.redcast.toys.ToyLink
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,6 +127,8 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
                 ) { on -> viewModel.updateSettings { it.copy(showPromoted = on) } }
             }
 
+            ToysSection(viewModel, settings)
+
             Section("Privacy") {
                 Toggle(
                     "App lock",
@@ -164,6 +177,100 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
                 }
             }
         }
+    }
+}
+
+/** Pair Lovense toys and choose what they follow in the player. */
+@Composable
+private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
+    val toys = viewModel.toys
+    val status by toys.status.collectAsStateWithLifecycle()
+    val askPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        toys.refresh()
+        toys.watch()
+    }
+    LaunchedEffect(Unit) {
+        toys.refresh()
+        toys.watch()
+    }
+
+    Section("Toys") {
+        when {
+            !status.supported -> Row("Bluetooth LE isn't available on this phone", null)
+            !status.permitted -> Row(
+                "Allow nearby devices",
+                "Redcast needs Bluetooth to find and drive Lovense toys",
+            ) { askPermission.launch(ToyLink.permissions()) }
+            !status.bluetoothOn -> Row("Turn on Bluetooth", "Then come back here to find your toy") { toys.refresh() }
+            else -> Row(
+                if (status.scanning) "Looking for toys…" else "Find toys",
+                "Switch the toy on first. Close the Lovense app so it lets go of the toy.",
+            ) { toys.scan() }
+        }
+        status.found.forEach { found ->
+            Row("Add ${found.name}", "Nearby, signal ${found.rssi} dBm") { toys.pick(found.address) }
+        }
+        status.toys.forEach { toy ->
+            val state = when (toy.state) {
+                "connected" -> "Connected" + (toy.battery?.let { ", battery $it%" } ?: "")
+                "connecting" -> "Connecting…"
+                "lost" -> "Not connected: switch it on and it will reconnect"
+                else -> "Not connected"
+            }
+            ListItem(
+                headlineContent = { Text(toy.modelName.takeIf { it != "Lovense toy" } ?: toy.name) },
+                supportingContent = { Text(state) },
+                trailingContent = {
+                    IconButton(onClick = { toys.forget(toy.address) }) {
+                        Icon(Icons.Default.Close, contentDescription = "Forget ${toy.name}")
+                    }
+                },
+                colors = rowColors,
+            )
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        Choices(
+            "Follow",
+            ToyMode.entries,
+            settings.toyMode,
+            ToyMode::label,
+            note = "Sound: louder moments play harder. Motion: reads each clip's movement before it plays, " +
+                "and is what silent clips use in Sound mode too. Press the toy button in the player to start.",
+        ) { choice -> viewModel.updateSettings { it.copy(toyMode = choice) } }
+        if (settings.toyMode != ToyMode.Off) {
+            Choices("Motion from", MotionArea.entries, settings.motionArea, MotionArea::label) { choice ->
+                viewModel.updateSettings { it.copy(motionArea = choice) }
+            }
+        }
+        CeilingSlider(settings.toyCeiling) { value -> viewModel.updateSettings { it.copy(toyCeiling = value) } }
+        Row(
+            "Safety",
+            "The toy stops when you pause, leave the player, switch apps, cast, or lose the connection, " +
+                "and after 10 minutes. The big stop button in the player stops it at once.",
+        )
+    }
+}
+
+@Composable
+private fun CeilingSlider(ceiling: Int, onChange: (Int) -> Unit) {
+    // Follows the thumb while dragging and saves once it's let go.
+    var dragging by remember(ceiling) { mutableFloatStateOf(ceiling.toFloat()) }
+    val shown = dragging.toInt()
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Strongest: $shown of $TOY_MAX_LEVEL" + if (shown == TOY_DEFAULT_CEILING) " (half power)" else "")
+        Text(
+            "The loudest or busiest moment of a clip reaches this, and the toy is never sent more.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Slider(
+            value = dragging,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { onChange(dragging.toInt()) },
+            valueRange = 1f..TOY_MAX_LEVEL.toFloat(),
+            steps = TOY_MAX_LEVEL - 2,
+        )
     }
 }
 

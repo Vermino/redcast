@@ -57,6 +57,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val library = app.library
     val session = app.session
     val cast = app.cast
+    val toys = app.toys
 
     /** Screens opened on top of Home; the last entry is the one showing. */
     val backStack = mutableStateListOf<Route>()

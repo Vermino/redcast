@@ -1,0 +1,180 @@
+package com.oak404.redcast.sync
+
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.os.SystemClock
+import android.util.Log
+import com.oak404.redcast.data.MotionArea
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Reads a clip's motion before it plays: it fetches the small (SD) file,
+ * decodes every frame on the phone's video decoder, shrinks about
+ * [FRAMES_PER_SECOND] of them a second to a [GRID]-cell grey grid, and
+ * measures how much changes between each and the last ([motionEnergy]).
+ * RedGIFs clips are a minute at most, so this takes a few seconds.
+ */
+class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) {
+
+    /** The clip at [url] as a [MotionTimeline], or an [IOException]. */
+    suspend fun analyze(url: String, area: MotionArea): MotionTimeline = withContext(Dispatchers.IO) {
+        workDir.mkdirs()
+        val file = File.createTempFile("motion", ".mp4", workDir)
+        try {
+            val started = SystemClock.elapsedRealtime()
+            download(url, file)
+            val fetched = SystemClock.elapsedRealtime()
+            decode(file, area).also {
+                Log.d(TAG, "read ${file.length() / 1024} KB in ${fetched - started} ms, decoded in ${SystemClock.elapsedRealtime() - fetched} ms, bpm ${it.bpm}")
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun download(url: String, file: File) {
+        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Couldn't fetch the clip (${response.code})")
+            val body = response.body ?: throw IOException("Empty clip")
+            if (body.contentLength() > MAX_BYTES) throw IOException("Clip too large to read")
+            file.outputStream().use { out -> body.byteStream().copyTo(out) }
+        }
+    }
+
+    private suspend fun decode(file: File, area: MotionArea): MotionTimeline {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(file.path)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: throw IOException("No video in the clip")
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val durationMs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            // Not real time: as fast as the decoder goes.
+            format.setInteger(MediaFormat.KEY_PRIORITY, 1)
+            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val times = ArrayList<Long>()
+            val energy = ArrayList<Float>()
+            var previous: FloatArray? = null
+            var lastSampledUs = Long.MIN_VALUE / 2
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var lastUs = 0L
+            var gridNanos = 0L
+            while (!outputDone) {
+                coroutineContext.ensureActive()
+                // Keep the decoder full: every free input buffer gets a sample before waiting on output.
+                while (!inputDone) {
+                    val inIndex = codec.dequeueInputBuffer(0)
+                    if (inIndex < 0) break
+                    val buffer = codec.getInputBuffer(inIndex)!!
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
+                }
+                val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)
+                if (outIndex < 0) continue
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                val us = info.presentationTimeUs
+                if (info.size > 0 && us - lastSampledUs >= SAMPLE_GAP_US) {
+                    val gridStart = System.nanoTime()
+                    val grid = codec.getOutputImage(outIndex)?.use { image -> greyGrid(image, area) }
+                    gridNanos += System.nanoTime() - gridStart
+                    if (grid != null) {
+                        previous?.let {
+                            times += us / 1000
+                            energy += motionEnergy(it, grid)
+                        }
+                        previous = grid
+                        lastSampledUs = us
+                        lastUs = us
+                    }
+                }
+                codec.releaseOutputBuffer(outIndex, false)
+            }
+            Log.d(TAG, "${codec.name}: ${energy.size} frames sampled, ${gridNanos / 1_000_000} ms shrinking them")
+            if (energy.isEmpty()) throw IOException("Couldn't read the clip's frames")
+            return MotionTimeline.build(
+                times.toLongArray(),
+                energy.toFloatArray(),
+                maxOf(durationMs, lastUs / 1000),
+            )
+        } catch (e: IllegalStateException) {
+            throw IOException("The decoder failed on this clip", e)
+        } catch (e: IllegalArgumentException) {
+            throw IOException("The decoder can't read this clip", e)
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            extractor.release()
+        }
+    }
+
+    /** The brightness plane, averaged down to a [GRID] by [GRID] grid over [area]. */
+    private fun greyGrid(image: android.media.Image, area: MotionArea): FloatArray {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val crop = image.cropRect
+        var left = crop.left
+        var top = crop.top
+        var width = crop.width()
+        var height = crop.height()
+        if (area == MotionArea.Center) {
+            left += width / 5
+            top += height / 5
+            width = width * 3 / 5
+            height = height * 3 / 5
+        }
+        val sums = FloatArray(GRID * GRID)
+        val counts = IntArray(GRID * GRID)
+        // Every few pixels is plenty for a 24x24 grid.
+        val step = maxOf(1, minOf(width, height) / (GRID * 4))
+        var y = 0
+        while (y < height) {
+            val cellY = y * GRID / height
+            val row = (top + y) * rowStride
+            var x = 0
+            while (x < width) {
+                val cell = cellY * GRID + x * GRID / width
+                sums[cell] += (buffer.get(row + (left + x) * pixelStride).toInt() and 0xFF).toFloat()
+                counts[cell] += 1
+                x += step
+            }
+            y += step
+        }
+        return FloatArray(GRID * GRID) { if (counts[it] > 0) sums[it] / counts[it] else 0f }
+    }
+
+    companion object {
+        private const val TAG = "RedcastMotion"
+        const val GRID = 24
+        const val FRAMES_PER_SECOND = 15
+        private const val SAMPLE_GAP_US = 1_000_000L / FRAMES_PER_SECOND - 5_000L
+        private const val TIMEOUT_US = 10_000L
+        /** SD clips of a minute are a few MB; anything far bigger isn't one. */
+        private const val MAX_BYTES = 60L * 1024 * 1024
+    }
+}
