@@ -1,6 +1,10 @@
 package com.oak404.redcast.ui
 
 import android.content.Intent
+import java.io.IOException
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import android.widget.Toast
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -550,18 +554,45 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
     val feedback = RedcastApp.get(context).toyFeedback
     val entries by feedback.entries.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val issues = RedcastApp.get(context).feedbackIssues
+    val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     Toggle(
         "Dev overlay",
         "Over the player: the clip's track and where you are in it, what it should feel like, and buttons to say how it felt.",
         settings.toyDev,
     ) { on -> viewModel.updateSettings { it.copy(toyDev = on) } }
+    val summary = "${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips"
+    if (issues.available) {
+        Row(
+            if (sending) "Sending…" else "Send toy feedback to Forgejo",
+            if (entries.isEmpty()) "Nothing yet. Tap the buttons in the dev overlay while a clip plays."
+            else "$summary. Files them as an issue on the Redcast repo, then clears them here.",
+        ) {
+            if (entries.isEmpty() || sending) return@Row
+            sending = true
+            val batch = entries
+            scope.launch {
+                try {
+                    val issue = issues.file(batch, version)
+                    // Only what was sent: notes taken while it was sending stay.
+                    feedback.removeFirst(batch.size)
+                    Toast.makeText(context, "Filed as issue #${issue.number}", Toast.LENGTH_LONG).show()
+                } catch (e: IOException) {
+                    Toast.makeText(context, e.message ?: "Couldn't file the issue", Toast.LENGTH_LONG).show()
+                } finally {
+                    sending = false
+                }
+            }
+        }
+    }
     Row(
-        "Share toy feedback",
+        "Share toy feedback as text",
         if (entries.isEmpty()) "Nothing yet. Tap the buttons in the dev overlay while a clip plays."
-        else "${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips. Paste them into the chat with Claude.",
+        else "$summary, to paste anywhere.",
     ) {
         if (entries.isEmpty()) return@Row
-        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         val send = Intent(Intent.ACTION_SEND)
             .setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Redcast toy feedback")

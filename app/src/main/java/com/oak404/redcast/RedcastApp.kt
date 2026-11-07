@@ -25,6 +25,7 @@ import com.oak404.redcast.data.RedgifsApi
 import com.oak404.redcast.data.Updates
 import com.oak404.redcast.sync.AudioTap
 import com.oak404.redcast.sync.ClipNotes
+import com.oak404.redcast.sync.FeedbackIssues
 import com.oak404.redcast.sync.MotionAnalyzer
 import com.oak404.redcast.sync.PreparedTracks
 import com.oak404.redcast.sync.ToyFeedback
@@ -56,6 +57,13 @@ class RedcastApp : Application() {
         ClipNotes { runCatching { assets.open(ClipNotes.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
     }
     val toyFeedback by lazy { ToyFeedback(this) }
+    val feedbackIssues by lazy {
+        FeedbackIssues(
+            http,
+            BuildConfig.DEV_UPDATES_URL.replace("/releases/latest", "/issues").takeIf { it != BuildConfig.DEV_UPDATES_URL }.orEmpty(),
+            BuildConfig.DEV_FEEDBACK_TOKEN,
+        )
+    }
     val prepared by lazy {
         PreparedTracks { runCatching { assets.open(PreparedTracks.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
     }

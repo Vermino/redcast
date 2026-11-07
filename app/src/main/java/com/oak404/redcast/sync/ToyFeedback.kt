@@ -67,6 +67,9 @@ class ToyFeedback(context: Context) {
 
     fun clear() = save(emptyList())
 
+    /** Drops the oldest [count] entries, once they've been filed. */
+    fun removeFirst(count: Int) = save(_entries.value.drop(count))
+
     private fun save(list: List<FeedbackEntry>) {
         _entries.value = list
         prefs.edit().putString(KEY, JSONArray().also { array -> list.forEach { array.put(it.toJson()) } }.toString()).apply()

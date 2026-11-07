@@ -11,6 +11,11 @@ val devCodeBase = 1000
 val devUpdatesUrl = "https://forge.404oak.com/api/v1/repos/Vermino/redcast/releases/latest"
 // Read-only token of the redcast-updates Forgejo user, built into dev builds only. Dev APKs live
 // only on the private repo, so whoever has one can already read its releases.
+// Token that may only open issues on the repo, so the dev overlay can file toy feedback.
+val devFeedbackToken = if (devBuild == null) "" else
+    file((findProperty("devFeedbackTokenFile") as String?)
+        ?: "${System.getProperty("user.home")}/.agent-credentials/redcast-feedback-token")
+        .takeIf { it.isFile }?.readText()?.trim().orEmpty()
 val devUpdatesToken = if (devBuild == null) "" else
     file((findProperty("devUpdatesTokenFile") as String?)
         ?: "${System.getProperty("user.home")}/.agent-credentials/redcast-updates-token")
@@ -32,6 +37,7 @@ android {
         }
         buildConfigField("String", "DEV_UPDATES_URL", "\"${if (devBuild != null) devUpdatesUrl else ""}\"")
         buildConfigField("String", "DEV_UPDATES_TOKEN", "\"$devUpdatesToken\"")
+        buildConfigField("String", "DEV_FEEDBACK_TOKEN", "\"$devFeedbackToken\"")
     }
 
     buildTypes {
