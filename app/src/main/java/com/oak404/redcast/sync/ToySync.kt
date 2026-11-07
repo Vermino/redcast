@@ -7,6 +7,7 @@ import com.oak404.redcast.data.Gif
 import com.oak404.redcast.data.MotionArea
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.ToyMode
+import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.Scheduler
 import com.oak404.redcast.toys.ToyGovernor
 import com.oak404.redcast.toys.ToyLink
@@ -41,6 +42,9 @@ data class ToySyncUi(
     val failed: Boolean = false,
     val bpm: Int? = null,
     val toyConnected: Boolean = false,
+    /** The toy to show: the first connected one, else the first remembered ("" key when unknown). */
+    val toyKey: String? = null,
+    val toyName: String? = null,
 )
 
 /**
@@ -194,6 +198,8 @@ class ToySync(
         val source = gif?.let(::sourceFor)
         val key = gif?.let { key(it) }
         val motion = source != null && source != SyncSource.Sound
+        val toyList = toys.status.value.toys
+        val shown = toyList.firstOrNull { it.state == "connected" } ?: toyList.firstOrNull()
         _ui.value = ToySyncUi(
             mode = settings.value.toyMode,
             run = governor.run,
@@ -204,6 +210,8 @@ class ToySync(
             failed = motion && key in failed,
             bpm = if (motion) timelines[key]?.bpm else null,
             toyConnected = toys.status.value.connected,
+            toyKey = shown?.modelKey,
+            toyName = shown?.let { it.modelName.takeIf { name -> name != Lovense.UNKNOWN.name } ?: it.name },
         )
     }
 

@@ -51,11 +51,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwipeUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -108,10 +105,7 @@ import com.oak404.redcast.data.Feed
 import com.oak404.redcast.data.Gif
 import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.sync.AudioTap
-import com.oak404.redcast.sync.SyncSource
 import com.oak404.redcast.sync.ToySync
-import com.oak404.redcast.sync.ToySyncUi
-import com.oak404.redcast.toys.ToyRun
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -354,7 +348,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     )
                 }
                 if (toyMode != ToyMode.Off && !casting) {
-                    ToyBar(toyUi, toySync::toggle, Modifier.align(Alignment.BottomStart).padding(8.dp))
+                    ToyControl(toyUi, toySync::toggle, Modifier.align(Alignment.BottomStart).padding(8.dp))
                 }
                 if (paused) {
                     Icon(
@@ -410,70 +404,6 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
 
     savingGif?.let { gif ->
         SaveDialog(viewModel, gif, onDismiss = { savingGif = null })
-    }
-}
-
-/**
- * The toy's controls: while it runs, a big red stop button that's easy to hit
- * without looking; otherwise a start button and why it isn't running.
- */
-@Composable
-private fun ToyBar(ui: ToySyncUi, onToggle: () -> Unit, modifier: Modifier = Modifier) {
-    val running = ui.run == ToyRun.Running
-    val following = when {
-        ui.reading -> "Reading motion…"
-        ui.failed -> "Couldn't read this clip's motion"
-        ui.source == SyncSource.Sound -> "Following sound"
-        ui.source == SyncSource.Motion -> "Following motion" + (ui.bpm?.let { ", $it a minute" } ?: "")
-        ui.source == SyncSource.MotionNoSound -> "No sound, following motion" + (ui.bpm?.let { ", $it a minute" } ?: "")
-        else -> ""
-    }
-    val why = when (ui.run) {
-        ToyRun.StoppedByYou -> "Stopped"
-        ToyRun.TimedOut -> "Stopped after 10 minutes"
-        ToyRun.LinkLost -> "Toy disconnected"
-        else -> null
-    }
-    Column(
-        modifier
-            .width(220.dp)
-            .background(Color(0x99000000), RoundedCornerShape(16.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            listOfNotNull(
-                why,
-                "Level ${ui.level} of ${ui.ceiling}".takeIf { running },
-                following.takeIf { running },
-                "no toy connected".takeIf { !ui.toyConnected },
-            )
-                .joinToString(" · ")
-                .ifEmpty { "Toy ready" },
-            color = Color.White,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (running) {
-            LinearProgressIndicator(
-                progress = { if (ui.ceiling > 0) ui.level.toFloat() / ui.ceiling else 0f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Button(
-            onClick = onToggle,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (running) Color(0xFFD32F2F) else MaterialTheme.colorScheme.primary,
-                contentColor = Color.White,
-            ),
-            modifier = Modifier.fillMaxWidth().height(if (running) 72.dp else 48.dp),
-        ) {
-            Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (running) "STOP TOY" else "Start toy",
-                style = if (running) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-            )
-        }
     }
 }
 

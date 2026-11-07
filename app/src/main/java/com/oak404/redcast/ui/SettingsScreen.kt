@@ -183,6 +183,7 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
 /** Pair Lovense toys and choose what they follow in the player. */
 @Composable
 private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
+    val context = LocalContext.current
     val toys = viewModel.toys
     val status by toys.status.collectAsStateWithLifecycle()
     val askPermission = rememberLauncherForActivityResult(
@@ -220,6 +221,9 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                 else -> "Not connected"
             }
             ListItem(
+                leadingContent = {
+                    AnimatedToyIcon(toy.modelKey, level = 0, ceiling = 1, active = toy.state == "connected", size = 48.dp)
+                },
                 headlineContent = { Text(toy.modelName.takeIf { it != "Lovense toy" } ?: toy.name) },
                 supportingContent = { Text(state) },
                 trailingContent = {
@@ -245,6 +249,11 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
             }
         }
         CeilingSlider(settings.toyCeiling) { value -> viewModel.updateSettings { it.copy(toyCeiling = value) } }
+        if (Links.LOVENSE_AFFILIATE.isNotEmpty()) {
+            Link("Get a Lovense toy", "Supports Redcast at no extra cost to you") {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Links.LOVENSE_AFFILIATE)))
+            }
+        }
         Row(
             "Safety",
             "The toy stops when you pause, leave the player, switch apps, cast, or lose the connection, " +

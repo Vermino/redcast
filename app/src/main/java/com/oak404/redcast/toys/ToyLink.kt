@@ -33,6 +33,8 @@ data class FoundToy(val address: String, val name: String, val rssi: Int)
 data class ToyInfo(
     val address: String,
     val name: String,
+    /** The model's key ("lush-4"), or "" when unknown. */
+    val modelKey: String,
     val modelName: String,
     /** idle, connecting, connected or lost. */
     val state: String,
@@ -141,6 +143,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
             ToyInfo(
                 address = address,
                 name = name,
+                modelKey = (link?.model ?: Lovense.modelFor("", 0, name)).key,
                 modelName = (link?.model ?: Lovense.modelFor("", 0, name)).name,
                 state = link?.state ?: "idle",
                 battery = link?.battery,
