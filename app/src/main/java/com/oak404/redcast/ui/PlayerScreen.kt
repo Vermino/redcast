@@ -105,6 +105,8 @@ import com.oak404.redcast.data.Feed
 import com.oak404.redcast.data.Gif
 import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.sync.AudioTap
+import com.oak404.redcast.sync.FeedbackEntry
+import com.oak404.redcast.sync.ToyLive
 import com.oak404.redcast.sync.ToySync
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -130,6 +132,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val player = remember { app.createPlayer(tap) }
     val toySync = remember { ToySync(viewModel.toys, app.motion, app.prepared, viewModel.library.settings, scope) }
     val toyUi by toySync.ui.collectAsStateWithLifecycle()
+    val toyFeedback by app.toyFeedback.entries.collectAsStateWithLifecycle()
     val currentGifs by rememberUpdatedState(gifs)
     var queuedCount by remember { mutableIntStateOf(0) }
     var muted by rememberSaveable { mutableStateOf(false) }
@@ -375,6 +378,39 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 }
                 if (toyMode != ToyMode.Off && !casting) {
                     ToyControl(toyUi, toySync::toggle, viewModel::openSettings, Modifier.align(Alignment.BottomStart).padding(8.dp))
+                    if (settings.toyDev && viewModel.devUpdates && current != null) {
+                        val live by toySync.live.collectAsStateWithLifecycle()
+                        // The toy follows the player, which can be a step behind the page while it settles.
+                        val onScreen = live.gifId == current.id
+                        val devTrack = if (settings.toyPrepared) app.prepared[current.id] else null
+                        ToyDevPanel(
+                            creator = current.userName,
+                            ui = toyUi,
+                            live = if (onScreen) live else ToyLive(current.id),
+                            track = devTrack,
+                            note = app.clipNotes[current.id],
+                            saved = toyFeedback.size,
+                            onFeedback = { label, note ->
+                                val now = toySync.live.value.takeIf { it.gifId == current.id } ?: ToyLive(current.id)
+                                app.toyFeedback.add(
+                                    FeedbackEntry(
+                                        gifId = current.id,
+                                        creator = current.userName.orEmpty(),
+                                        positionMs = now.positionMs,
+                                        label = label,
+                                        level = toyUi.level,
+                                        ceiling = toyUi.ceiling,
+                                        intensity = now.intensity,
+                                        source = if (devTrack != null) "Prepared" else toyUi.source?.name,
+                                        bpm = devTrack?.bpm,
+                                        note = note,
+                                    ),
+                                )
+                            },
+                            onUndo = app.toyFeedback::undo,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp),
+                        )
+                    }
                 }
                 if (paused) {
                     Icon(

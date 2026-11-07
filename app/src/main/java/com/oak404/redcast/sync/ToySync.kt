@@ -49,6 +49,9 @@ data class ToySyncUi(
     val toyName: String? = null,
 )
 
+/** For the dev overlay: the clip on screen, how far in, and the 0-1 intensity the toy was just fed. */
+data class ToyLive(val gifId: String? = null, val positionMs: Long = 0, val intensity: Float? = null)
+
 /**
  * Drives the paired toys from the full-screen player: from the clip's sound
  * ([AudioTap]) or its motion ([MotionAnalyzer], read before the clip plays),
@@ -86,6 +89,10 @@ class ToySync(
     private val _ui = MutableStateFlow(ToySyncUi())
     val ui: StateFlow<ToySyncUi> = _ui.asStateFlow()
 
+    // Separate from [ui], which would otherwise change every tick and redraw the whole player.
+    private val _live = MutableStateFlow(ToyLive())
+    val live: StateFlow<ToyLive> = _live.asStateFlow()
+
     /** Timelines read so far, by clip and area; a few clips' worth. */
     private val timelines = object : LinkedHashMap<String, MotionTimeline>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MotionTimeline>) = size > KEEP_TIMELINES
@@ -95,6 +102,8 @@ class ToySync(
     /** One clip at a time, so the one on screen isn't slowed by the next. */
     private val decoder = Mutex()
     private var current: Gif? = null
+    private var positionMs = 0L
+    private var intensity: Float? = null
     private var lastMode = settings.value.toyMode
 
     init {
@@ -153,13 +162,19 @@ class ToySync(
      */
     fun tick(gif: Gif?, playing: Boolean, positionMs: Long, tap: AudioTap) {
         tap.response = settings.value.toyResponse.amount
+        this.positionMs = positionMs
         if (gif?.id != current?.id) {
+            intensity = null
             current = gif
             // A new clip starts still, whatever the last one ended on.
             governor.quiet()
         }
-        if (governor.run != ToyRun.Running || gif == null) return publish()
+        if (governor.run != ToyRun.Running || gif == null) {
+            intensity = null
+            return publish()
+        }
         if (!playing) {
+            intensity = null
             governor.quiet()
             return publish()
         }
@@ -174,6 +189,7 @@ class ToySync(
             else -> null
             }
         }
+        this.intensity = intensity
         // Nothing to follow yet (buffering, still reading): the governor goes quiet by itself.
         if (intensity != null) governor.feed(intensity)
         publish()
@@ -229,6 +245,7 @@ class ToySync(
             toyKey = shown?.modelKey,
             toyName = shown?.let { it.modelName.takeIf { name -> name != Lovense.UNKNOWN.name } ?: it.name },
         )
+        _live.value = ToyLive(gif?.id, positionMs, intensity)
     }
 
     companion object {

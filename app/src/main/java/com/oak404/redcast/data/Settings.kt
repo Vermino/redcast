@@ -63,6 +63,8 @@ data class Settings(
     val toyResponse: ToyResponse = ToyResponse.Balanced,
     /** Follow a clip's prepared vibe track when it has one. */
     val toyPrepared: Boolean = true,
+    /** Dev builds: show the track, notes and feedback buttons over the player. */
+    val toyDev: Boolean = false,
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
 ) {
@@ -79,6 +81,7 @@ data class Settings(
         .put("motionArea", motionArea.name)
         .put("toyResponse", toyResponse.name)
         .put("toyPrepared", toyPrepared)
+        .put("toyDev", toyDev)
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
 }
@@ -98,6 +101,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
         toyResponse = enumOr(json.optString("toyResponse"), defaults.toyResponse),
         toyPrepared = json.optBoolean("toyPrepared", defaults.toyPrepared),
+        toyDev = json.optBoolean("toyDev", defaults.toyDev),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
     )

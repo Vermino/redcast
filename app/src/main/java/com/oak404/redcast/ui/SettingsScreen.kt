@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import com.oak404.redcast.BuildConfig
+import com.oak404.redcast.sync.feedbackReport
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -317,6 +318,7 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                 settings.toyPrepared,
             ) { on -> viewModel.updateSettings { it.copy(toyPrepared = on) } }
         }
+        if (viewModel.devUpdates) ToyDevSettings(viewModel, settings)
         CeilingSlider(settings.toyCeiling) { value -> viewModel.updateSettings { it.copy(toyCeiling = value) } }
         if (Links.LOVENSE_AFFILIATE.isNotEmpty()) {
             Link("Get a Lovense toy", "Supports Redcast at no extra cost to you") {
@@ -537,6 +539,50 @@ private fun DevUpdates(viewModel: MainViewModel) {
                 }
                 TextButton(onClick = { editing = false }) { Text("Cancel") }
             },
+        )
+    }
+}
+
+/** Dev builds: the player's test overlay, and the feedback taken with it. */
+@Composable
+private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
+    val context = LocalContext.current
+    val feedback = RedcastApp.get(context).toyFeedback
+    val entries by feedback.entries.collectAsStateWithLifecycle()
+    var confirmClear by remember { mutableStateOf(false) }
+    Toggle(
+        "Dev overlay",
+        "Over the player: the clip's track and where you are in it, what it should feel like, and buttons to say how it felt.",
+        settings.toyDev,
+    ) { on -> viewModel.updateSettings { it.copy(toyDev = on) } }
+    Row(
+        "Share toy feedback",
+        if (entries.isEmpty()) "Nothing yet. Tap the buttons in the dev overlay while a clip plays."
+        else "${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips. Paste them into the chat with Claude.",
+    ) {
+        if (entries.isEmpty()) return@Row
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Redcast toy feedback")
+            .putExtra(Intent.EXTRA_TEXT, feedbackReport(entries, version))
+        context.startActivity(Intent.createChooser(send, "Share toy feedback"))
+    }
+    if (entries.isNotEmpty()) {
+        Row("Clear toy feedback", "Once it's shared") { confirmClear = true }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear ${entries.size} notes?") },
+            text = { Text("They're only on this phone, so share them first.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    feedback.clear()
+                    confirmClear = false
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
 }
