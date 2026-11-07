@@ -378,7 +378,9 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                         }
                     }
                 }
-                if (swipeHint && swipeEnabled) {
+                val devStrip = toyMode != ToyMode.Off && settings.toyDev && viewModel.devUpdates && current != null
+                // The dev strip sits where the hint would; testers have seen the hint before.
+                if (swipeHint && swipeEnabled && !devStrip) {
                     Text(
                         "Swipe right to keep, left to pass. Hold to sort into a list.",
                         color = Color.White,
@@ -397,7 +399,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                         }
                         ToyControl(toyUi, toySync::toggle, viewModel::openSettings)
                     }
-                    if (settings.toyDev && viewModel.devUpdates && current != null) {
+                    if (devStrip && current != null) {
                         val live by toySync.live.collectAsStateWithLifecycle()
                         // The toy follows the player, which can be a step behind the page while it settles.
                         val onScreen = live.gifId == current.id
@@ -410,6 +412,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             ui = toyUi,
                             live = if (onScreen) live else ToyLive(current.id),
                             track = devTrack,
+                            durationMs = (current.durationSec * 1000).toLong(),
                             note = app.clipNotes[current.id],
                             saved = toyFeedback.size,
                             perToy = perToy,
@@ -432,6 +435,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                                 )
                             },
                             onUndo = app.toyFeedback::undo,
+                            onSeek = { ms -> if (casting) cast.seekTo(ms) else player.seekTo(ms) },
                             modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp),
                         )
                     }

@@ -1,21 +1,30 @@
 package com.oak404.redcast.ui
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -27,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,15 +44,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.oak404.redcast.R
 import com.oak404.redcast.sync.ClipNote
 import com.oak404.redcast.sync.MotionTimeline
 import com.oak404.redcast.sync.SyncSource
-import com.oak404.redcast.sync.ToyFeedback
 import com.oak404.redcast.sync.ToyLive
 import com.oak404.redcast.sync.ToySyncUi
 import com.oak404.redcast.sync.clock
@@ -55,29 +73,48 @@ private val Live = Color(0xFFFF6F91)
 private val Playhead = Color.White
 private val Dim = Color(0xB3FFFFFF)
 
+/** One-tap feedback, like live-stream reactions. [label] is what the report says. */
+data class Reaction(val label: String, @DrawableRes val icon: Int)
+
+val REACTIONS = listOf(
+    Reaction("Good", R.drawable.react_good),
+    Reaction("Too strong", R.drawable.react_strong),
+    Reaction("Too weak", R.drawable.react_weak),
+    Reaction("Off-beat", R.drawable.react_offbeat),
+    Reaction("Should stop", R.drawable.react_stop),
+    Reaction("Should go", R.drawable.react_go),
+)
+
+/** A tapped reaction on its way up and out, from where its button is ([fromX] in px). */
+private data class Floating(val id: Long, val reaction: Reaction, val fromX: Float)
+
 /**
- * Dev builds: what the toy should be doing for this clip, next to what it is doing, so a test
- * needs only the phone. Shows the clip's whole prepared track with a playhead (or the last few
- * seconds of a live reading), the expected feel and earlier notes, and one-tap feedback.
+ * Dev builds: a compact strip over the clip. The clip's track (or the last few seconds of a
+ * live reading) with a playhead you can drag to scrub, and a row of reactions to tap at the
+ * moment something feels right or wrong; each one floats up as it's saved. Tap the header for
+ * what the clip should feel like, earlier notes and each toy's level.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ToyDevPanel(
     creator: String?,
     ui: ToySyncUi,
     live: ToyLive,
     track: MotionTimeline?,
+    durationMs: Long,
     note: ClipNote?,
     saved: Int,
     /** With several toys or motors, what each is getting right now. */
     perToy: String,
     onFeedback: (label: String, note: String) -> Unit,
     onUndo: () -> Unit,
+    onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var open by rememberSaveable { mutableStateOf(true) }
+    var open by rememberSaveable { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    var lastSaved by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
+    val floating = remember { mutableStateListOf<Floating>() }
+    var rowWidth by remember { mutableStateOf(0) }
     // Live readings have no track to draw, so keep the last few seconds of what the toy was fed.
     val history = remember(live.gifId) { mutableStateListOf<Float>() }
     LaunchedEffect(live) {
@@ -86,89 +123,98 @@ fun ToyDevPanel(
             if (history.size > HISTORY_SAMPLES) history.removeRange(0, history.size - HISTORY_SAMPLES)
         }
     }
+    val length = track?.durationMs?.takeIf { it > 0 } ?: durationMs
 
-    Column(
-        modifier
-            .fillMaxWidth()
-            .background(Color(0xB3000000), RoundedCornerShape(12.dp))
-            .animateContentSize()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open },
-            verticalAlignment = Alignment.CenterVertically,
+    Box(modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(Color(0x99000000), RoundedCornerShape(14.dp))
+                .animateContentSize()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
-            val source = when {
-                track != null -> "Prepared" + (track.bpm?.let { " $it/min" } ?: "")
-                ui.source == SyncSource.Motion || ui.source == SyncSource.MotionNoSound -> "Motion"
-                else -> "Sound"
-            }
-            Text(
-                listOfNotNull(creator, source).joinToString(" · "),
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-            )
-            Text(
-                buildString {
-                    append(clock(live.positionMs))
-                    append("  toy ").append(ui.level).append('/').append(ui.ceiling)
-                    live.intensity?.let { append("  track ").append("%.1f".format(it * 10)).append("/10") }
-                },
-                color = Dim,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Dev panel", tint = Dim)
-        }
-        if (!open) return@Column
-
-        Spacer(Modifier.height(4.dp))
-        if (perToy.isNotEmpty()) Line("Toys", perToy)
-        Graph(track, live.positionMs, history, Modifier.fillMaxWidth().height(44.dp))
-        if (note != null) {
-            Line("Should", note.expect)
-            if (note.earlier.isNotBlank()) Line("You said", note.earlier)
-        } else {
-            Line(
-                "Notes",
-                when {
-                    track == null -> "Live reading: the pink line is what the toy was fed over the last few seconds."
-                    track.bpm != null -> "No notes for this clip. Its track locks onto strokes at ${track.bpm}/min."
-                    else -> "No notes for this clip. Its track follows general motion."
-                },
-            )
-        }
-        if (ui.run != ToyRun.Running) {
-            Text("Start the toy to record what it's doing with your feedback.", color = Dim, style = MaterialTheme.typography.bodySmall)
-        }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ToyFeedback.LABELS.forEach { label ->
-                Chip(label) {
-                    onFeedback(label, "")
-                    lastSaved = label
+            Row(
+                Modifier.fillMaxWidth().clickable { open = !open },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val source = when {
+                    track != null -> "Prepared" + (track.bpm?.let { " $it/min" } ?: "")
+                    ui.source == SyncSource.Motion || ui.source == SyncSource.MotionNoSound -> "Motion"
+                    else -> "Sound"
                 }
+                Text(
+                    buildString {
+                        append(clock(live.positionMs)).append("  ").append(source)
+                        append("  toy ").append(ui.level).append('/').append(ui.ceiling)
+                        live.intensity?.let { append("  track ").append("%.1f".format(it * 10)) }
+                        if (ui.run != ToyRun.Running) append("  · toy off")
+                    },
+                    color = Dim,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                if (saved > 0) Text("$saved saved", color = Dim, style = MaterialTheme.typography.labelMedium)
+                Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Details", tint = Dim, modifier = Modifier.size(20.dp))
             }
-            Chip("Note…") { writing = true }
-            if (saved > 0) Chip("Undo") {
-                onUndo()
-                lastSaved = null
+
+            ScrubGraph(track, live.positionMs, length, history, onSeek, Modifier.fillMaxWidth().height(28.dp))
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp).onSizeChanged { rowWidth = it.width },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val slots = REACTIONS.size + if (saved > 0) 2 else 1
+                REACTIONS.forEachIndexed { index, reaction ->
+                    Image(
+                        painterResource(reaction.icon),
+                        contentDescription = reaction.label,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onFeedback(reaction.label, "")
+                                floating += Floating(System.nanoTime(), reaction, rowWidth * (index + 0.5f) / slots)
+                            }
+                            .padding(3.dp),
+                    )
+                }
+                SmallButton(Icons.Default.Edit, "Note") { writing = true }
+                if (saved > 0) SmallButton(Icons.AutoMirrored.Filled.Undo, "Undo last") { onUndo() }
+            }
+
+            if (open) {
+                if (note != null) {
+                    Line("Should", note.expect)
+                    if (note.earlier.isNotBlank()) Line("You said", note.earlier)
+                } else {
+                    Line(
+                        "Notes",
+                        when {
+                            track == null -> "Live reading: the pink line is what the toy was fed over the last few seconds."
+                            track.bpm != null -> "No notes for this clip. Its track locks onto strokes at ${track.bpm}/min."
+                            else -> "No notes for this clip. Its track follows general motion."
+                        },
+                    )
+                }
+                if (perToy.isNotEmpty()) Line("Toys", perToy)
+                Line("Clip", listOfNotNull(creator, "tap or drag the strip to scrub").joinToString(" · "))
+                Text(
+                    "Send them from Settings → Toys",
+                    color = Dim,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             }
         }
-        Text(
-            buildString {
-                append(saved).append(if (saved == 1) " note saved" else " notes saved")
-                lastSaved?.let { append(" · last: ").append(it) }
-                append(" · share them from Settings → Toys")
-            },
-            color = Dim,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp),
-        )
+
+        // Reactions float down over the clip from the button that was tapped, and fade.
+        floating.forEach { item ->
+            key(item.id) {
+                FloatingReaction(item) { floating.remove(item) }
+            }
+        }
     }
 
     if (writing) {
@@ -181,15 +227,42 @@ fun ToyDevPanel(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (text.isNotBlank()) {
-                        onFeedback("Note", text)
-                        lastSaved = "Note"
-                    }
+                    if (text.isNotBlank()) onFeedback("Note", text)
                     writing = false
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { writing = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun FloatingReaction(item: Floating, onDone: () -> Unit) {
+    val move = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        move.animateTo(1f, tween(1200))
+        onDone()
+    }
+    val t = move.value
+    val sway = when (item.id % 3) { 0L -> -1f; 1L -> 1f; else -> 0f }
+    val x = with(LocalDensity.current) { item.fromX.toDp() } - 22.dp + (sway * 18 * t).dp
+    Image(
+        painterResource(item.reaction.icon),
+        contentDescription = null,
+        modifier = Modifier
+            .offset(x = x, y = 70.dp + (160 * t).dp)
+            .size((44 + 20 * t).dp)
+            .alpha(1f - t * t),
+    )
+}
+
+@Composable
+private fun SmallButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(34.dp).background(Color(0x33FFFFFF), CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -202,23 +275,43 @@ private fun Line(label: String, text: String) {
     }
 }
 
+/**
+ * The whole track with a playhead, or the recent live readings scrolling left. Tap or drag to
+ * move through the clip; the playhead follows the finger until it's let go.
+ */
 @Composable
-private fun Chip(label: String, onClick: () -> Unit) {
-    Text(
-        label,
-        color = Color.White,
-        style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier
-            .background(Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-/** The whole track with a playhead, or the recent live readings scrolling left. */
-@Composable
-private fun Graph(track: MotionTimeline?, positionMs: Long, history: List<Float>, modifier: Modifier) {
-    Canvas(modifier.background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))) {
+private fun ScrubGraph(
+    track: MotionTimeline?,
+    positionMs: Long,
+    lengthMs: Long,
+    history: List<Float>,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier,
+) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val canSeek = lengthMs > 0
+    Canvas(
+        modifier
+            .background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))
+            .pointerInput(lengthMs) {
+                if (!canSeek) return@pointerInput
+                detectTapGestures { offset -> onSeek(((offset.x / size.width).coerceIn(0f, 1f) * lengthMs).toLong()) }
+            }
+            .pointerInput(lengthMs) {
+                if (!canSeek) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { dragging = (it.x / size.width).coerceIn(0f, 1f) },
+                    onDragEnd = {
+                        dragging?.let { onSeek((it * lengthMs).toLong()) }
+                        dragging = null
+                    },
+                    onDragCancel = { dragging = null },
+                ) { change, _ ->
+                    change.consume()
+                    dragging = (change.position.x / size.width).coerceIn(0f, 1f)
+                }
+            },
+    ) {
         val w = size.width
         val h = size.height
         // 5/10 guide, the level most notes talk about.
@@ -240,8 +333,6 @@ private fun Graph(track: MotionTimeline?, positionMs: Long, history: List<Float>
                 close()
             }
             drawPath(path, Track)
-            val x = (positionMs.toFloat() / track.durationMs).coerceIn(0f, 1f) * w
-            drawLine(Playhead, Offset(x, 0f), Offset(x, h), strokeWidth = 2.dp.toPx())
         } else if (history.size > 1) {
             val step = w / (HISTORY_SAMPLES - 1)
             val start = (HISTORY_SAMPLES - history.size) * step
@@ -253,6 +344,10 @@ private fun Graph(track: MotionTimeline?, positionMs: Long, history: List<Float>
                     strokeWidth = 2.dp.toPx(),
                 )
             }
+        }
+        if (canSeek) {
+            val x = (dragging ?: (positionMs.toFloat() / lengthMs).coerceIn(0f, 1f)) * w
+            drawLine(Playhead, Offset(x, 0f), Offset(x, h), strokeWidth = 2.dp.toPx())
         }
     }
 }

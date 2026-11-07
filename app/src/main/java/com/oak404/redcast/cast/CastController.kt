@@ -7,6 +7,7 @@ import android.util.Log
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaMetadata
 import com.google.android.gms.cast.MediaQueueItem
+import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
@@ -123,6 +124,10 @@ class CastController(
 
     /** Actually playing: not paused, buffering or between clips. */
     fun isPlaying(): Boolean = client?.mediaStatus?.playerState == MediaStatus.PLAYER_STATE_PLAYING
+
+    fun seekTo(positionMs: Long) {
+        client?.seek(MediaSeekOptions.Builder().setPosition(positionMs).build())
+    }
 
     fun togglePlayback() {
         client?.togglePlayback()
