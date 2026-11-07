@@ -37,8 +37,10 @@ fun levelFor(intensity: Float, ceiling: Int): Int {
  * [MAX_RUN_MS], and the stop button, a timeout or a lost link stop it until
  * the viewer starts it again.
  *
- * [send] takes one level for every toy; it's called only when the level
- * changes, at most every [MIN_STEP_MS], except a stop, which goes out at once.
+ * [send] takes the level at the overall ceiling (what the screen shows) and
+ * [mix] the clip's three readings ([Signals]) for each toy to play its own part
+ * of. Both are called only when a level changes, at most every [MIN_STEP_MS],
+ * except a stop, which goes out at once as [Signals.ZERO].
  */
 class ToyGovernor(
     private val scheduler: Scheduler,
@@ -47,6 +49,7 @@ class ToyGovernor(
     private val send: (Int) -> Unit,
     /** Called whenever [run] or [level] changes, so the screen can follow. */
     private val onChange: () -> Unit = {},
+    private val mix: (Signals) -> Unit = {},
 ) {
     companion object {
         /** Intensity under this is nothing, so a quiet room tone doesn't hum. */
@@ -66,7 +69,11 @@ class ToyGovernor(
     var level = 0
         private set
 
-    private var pending: Int? = null
+    /** What was last sent, in full. */
+    var signals = Signals.ZERO
+        private set
+    private var sentKey = Key(0, 0, 0)
+    private var pending: Signals? = null
     private var lastSentAt = Long.MIN_VALUE / 2
     private val goQuiet = Runnable { quiet() }
     private val timeOut = Runnable { halt(ToyRun.TimedOut) }
@@ -82,11 +89,19 @@ class ToyGovernor(
     }
 
     /** One fresh reading of the clip (0-1). Ignored unless running. */
-    fun feed(intensity: Float) {
+    fun feed(intensity: Float) = feed(Signals.of(intensity))
+
+    /** One fresh reading, three ways. Ignored unless running. */
+    fun feed(next: Signals) {
         if (run != ToyRun.Running) return
         scheduler.cancel(goQuiet)
         scheduler.post(STALE_MS, goQuiet)
-        request(levelFor(intensity, ceiling()))
+        request(next)
+    }
+
+    /** Send the last reading again at once, after a toy's settings or a person's stop changed. */
+    fun refresh() {
+        if (run == ToyRun.Running) sendNow(signals, force = true)
     }
 
     /** Stay running but send nothing for now: paused, between clips, a clip with nothing to follow. */
@@ -94,7 +109,7 @@ class ToyGovernor(
         scheduler.cancel(goQuiet)
         scheduler.cancel(flush)
         pending = null
-        sendNow(0, force = level != 0)
+        sendNow(Signals.ZERO, force = sentKey != Key(0, 0, 0))
     }
 
     /** The stop button. */
@@ -108,7 +123,7 @@ class ToyGovernor(
     /** The ceiling went down: drop now rather than at the next reading. */
     fun recap() {
         val top = ceiling().coerceIn(0, Lovense.MAX_LEVEL)
-        if (level > top) sendNow(top, force = true)
+        if (level > top) sendNow(signals, force = true)
     }
 
     private fun halt(reason: ToyRun) {
@@ -118,11 +133,11 @@ class ToyGovernor(
         pending = null
         run = reason
         // A stop always goes out, even if the last level was already 0.
-        sendNow(0, force = true)
+        sendNow(Signals.ZERO, force = true)
     }
 
-    private fun request(next: Int) {
-        if (next == level && pending == null) return
+    private fun request(next: Signals) {
+        if (key(next) == sentKey && pending == null) return
         val wait = lastSentAt + MIN_STEP_MS - clock()
         if (wait <= 0) {
             sendNow(next, force = false)
@@ -139,13 +154,23 @@ class ToyGovernor(
         if (run == ToyRun.Running) sendNow(next, force = false)
     }
 
-    private fun sendNow(requested: Int, force: Boolean) {
-        val top = ceiling().coerceIn(0, Lovense.MAX_LEVEL)
-        val next = requested.coerceIn(0, top)
-        if (next == level && !force) return
-        level = next
+    private fun sendNow(next: Signals, force: Boolean) {
+        val nextKey = key(next)
+        if (nextKey == sentKey && !force) return
+        sentKey = nextKey
+        signals = next
+        level = nextKey.rhythm
         lastSentAt = clock()
-        send(next)
+        send(level)
+        mix(next)
         onChange()
+    }
+
+    /** The three readings as levels at the overall ceiling: a change in any one is worth sending. */
+    private data class Key(val rhythm: Int, val depth: Int, val build: Int)
+
+    private fun key(s: Signals): Key {
+        val top = ceiling()
+        return Key(levelFor(s.rhythm, top), levelFor(s.depth, top), levelFor(s.build, top))
     }
 }

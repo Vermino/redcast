@@ -51,7 +51,7 @@ class RedcastApp : Application() {
         }
     }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
-    val toys by lazy { ToyLink(this) { library.settings.value.toyCeiling } }
+    val toys by lazy { ToyLink(this, { library.settings.value.toyCeiling }, { library.settings.value.toyPrefs }) }
     val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }
     val clipNotes by lazy {
         ClipNotes { runCatching { assets.open(ClipNotes.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }

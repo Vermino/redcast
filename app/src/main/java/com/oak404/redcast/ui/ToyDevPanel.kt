@@ -46,6 +46,8 @@ import com.oak404.redcast.sync.ToyFeedback
 import com.oak404.redcast.sync.ToyLive
 import com.oak404.redcast.sync.ToySyncUi
 import com.oak404.redcast.sync.clock
+import com.oak404.redcast.toys.Lovense
+import com.oak404.redcast.toys.ToyInfo
 import com.oak404.redcast.toys.ToyRun
 
 private val Track = Color(0x8862B6FF)
@@ -67,6 +69,8 @@ fun ToyDevPanel(
     track: MotionTimeline?,
     note: ClipNote?,
     saved: Int,
+    /** With several toys or motors, what each is getting right now. */
+    perToy: String,
     onFeedback: (label: String, note: String) -> Unit,
     onUndo: () -> Unit,
     modifier: Modifier = Modifier,
@@ -120,6 +124,7 @@ fun ToyDevPanel(
         if (!open) return@Column
 
         Spacer(Modifier.height(4.dp))
+        if (perToy.isNotEmpty()) Line("Toys", perToy)
         Graph(track, live.positionMs, history, Modifier.fillMaxWidth().height(44.dp))
         if (note != null) {
             Line("Should", note.expect)
@@ -254,3 +259,16 @@ private fun Graph(track: MotionTimeline?, positionMs: Long, history: List<Float>
 
 /** About 8 seconds of 50 ms ticks. */
 private const val HISTORY_SAMPLES = 160
+
+/**
+ * What each toy was sent, by name: "Lush 6 · Edge 6/3". Empty with one single-motor toy, where
+ * the overall level already says it all.
+ */
+fun perToyLevels(sent: Map<String, IntArray>, toys: List<ToyInfo>): String {
+    if (sent.isEmpty() || (sent.size == 1 && sent.values.first().size < 2)) return ""
+    return sent.entries.joinToString(" · ") { (address, levels) ->
+        val toy = toys.firstOrNull { it.address == address }
+        val name = toy?.modelName?.takeIf { it != Lovense.UNKNOWN.name } ?: toy?.name ?: address.takeLast(5)
+        name + " " + levels.joinToString("/")
+    }
+}

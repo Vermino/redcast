@@ -65,14 +65,31 @@ data class ToyStatus(
  * Everything runs on the main thread; Bluetooth callbacks post back to it.
  */
 @SuppressLint("MissingPermission")
-class ToyLink(context: Context, private val ceiling: () -> Int) {
+class ToyLink(
+    context: Context,
+    private val ceiling: () -> Int,
+    /** How each toy plays, by address; a toy without an entry plays [ToyPref]'s defaults. */
+    private val prefs: () -> Map<String, ToyPref> = { emptyMap() },
+) {
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val store = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private val _status = MutableStateFlow(ToyStatus())
     val status: StateFlow<ToyStatus> = _status.asStateFlow()
+
+    /** What each connected toy's motors were last sent, by address (dev overlay). */
+    private val _sent = MutableStateFlow<Map<String, IntArray>>(emptyMap())
+    val sent: StateFlow<Map<String, IntArray>> = _sent.asStateFlow()
+
+    /** Co-play: the partner pressed their stop. Their toys stay still until they start again. */
+    private val _partnerStopped = MutableStateFlow(false)
+    val partnerStopped: StateFlow<Boolean> = _partnerStopped.asStateFlow()
+
+    fun setPartnerStopped(stopped: Boolean) {
+        _partnerStopped.value = stopped
+    }
 
     /** Set by whoever is driving the toys, to stop when a link drops. */
     var onLinkLost: (() -> Unit)? = null
@@ -109,7 +126,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
 
     private fun rememberedToys(): LinkedHashMap<String, String> {
         val out = LinkedHashMap<String, String>()
-        runCatching { JSONArray(prefs.getString(KEY_TOYS, "[]")) }.getOrNull()?.let { list ->
+        runCatching { JSONArray(store.getString(KEY_TOYS, "[]")) }.getOrNull()?.let { list ->
             for (i in 0 until list.length()) {
                 val toy = list.optJSONObject(i) ?: continue
                 val address = toy.optString("address")
@@ -122,7 +139,7 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
     private fun saveRemembered(toys: Map<String, String>) {
         val list = JSONArray()
         toys.forEach { (address, name) -> list.put(JSONObject().put("address", address).put("name", name)) }
-        prefs.edit().putString(KEY_TOYS, list.toString()).apply()
+        store.edit().putString(KEY_TOYS, list.toString()).apply()
     }
 
     val hasToys: Boolean get() = rememberedToys().isNotEmpty()
@@ -472,6 +489,26 @@ class ToyLink(context: Context, private val ceiling: () -> Int) {
             if (!link.connected) continue
             setLevelsOn(link, Lovense.motorLevels(link.model, level), force = level == 0)
         }
+    }
+
+    /**
+     * Each connected toy plays its own part of [signals]: its role, its own top, split across its
+     * motors, and nothing if it's switched off or its person stopped. [Signals.ZERO] stops them all.
+     */
+    fun setMix(signals: Signals) {
+        val all = prefs()
+        val stop = signals == Signals.ZERO
+        val connected = links.values.filter { it.connected }
+        val first = connected.map { all[it.address] ?: ToyPref() }.firstOrNull { it.enabled }?.role ?: ToyRole.Rhythm
+        val out = HashMap<String, IntArray>()
+        for (link in connected) {
+            val pref = all[link.address] ?: ToyPref()
+            val stopped = pref.owner == ToyOwner.Partner && _partnerStopped.value
+            val levels = ToyMix.levels(link.model, pref, signals, ceiling(), first, stopped)
+            setLevelsOn(link, levels, force = stop)
+            out[link.address] = link.levels
+        }
+        _sent.value = out
     }
 
     /** Only what changed goes out, except a full stop. */

@@ -11,6 +11,8 @@ import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.Scheduler
 import com.oak404.redcast.toys.ToyGovernor
 import com.oak404.redcast.toys.ToyLink
+import com.oak404.redcast.toys.ToyMix
+import com.oak404.redcast.toys.Signals
 import com.oak404.redcast.toys.ToyRun
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -82,9 +84,12 @@ class ToySync(
         scheduler,
         SystemClock::elapsedRealtime,
         { settings.value.toyCeiling },
-        { level -> toys.setLevel(level) },
+        // Each toy plays its own part of the mix; the single level is only what the bubble shows.
+        {},
         onChange = { publish() },
+        mix = { signals -> toys.setMix(signals) },
     )
+    private val build = ToyMix.Build()
 
     private val _ui = MutableStateFlow(ToySyncUi())
     val ui: StateFlow<ToySyncUi> = _ui.asStateFlow()
@@ -105,6 +110,7 @@ class ToySync(
     private var positionMs = 0L
     private var intensity: Float? = null
     private var lastMode = settings.value.toyMode
+    private var lastPrefs = settings.value.toyPrefs
 
     init {
         toys.onLinkLost = { governor.linkLost() }
@@ -115,10 +121,20 @@ class ToySync(
                     governor.reset()
                 }
                 governor.recap()
+                if (now.toyPrefs != lastPrefs) {
+                    lastPrefs = now.toyPrefs
+                    governor.refresh()
+                }
                 publish()
             }
         }
         scope.launch { toys.status.collect { publish() } }
+        scope.launch {
+            toys.partnerStopped.collect {
+                governor.refresh()
+                publish()
+            }
+        }
     }
 
     /** The big button: start following, or stop. */
@@ -132,6 +148,9 @@ class ToySync(
     }
 
     fun stop() = governor.stopByYou()
+
+    /** Co-play: the partner's own stop, for their toys only. Pressing it again lets them play. */
+    fun togglePartner() = toys.setPartnerStopped(!toys.partnerStopped.value)
 
     /** The app left the screen, the phone started casting, or the player closed: stop and forget the run. */
     fun reset() = governor.reset()
@@ -165,6 +184,7 @@ class ToySync(
         this.positionMs = positionMs
         if (gif?.id != current?.id) {
             intensity = null
+            build.reset()
             current = gif
             // A new clip starts still, whatever the last one ended on.
             governor.quiet()
@@ -191,7 +211,9 @@ class ToySync(
         }
         this.intensity = intensity
         // Nothing to follow yet (buffering, still reading): the governor goes quiet by itself.
-        if (intensity != null) governor.feed(intensity)
+        if (intensity != null) {
+            governor.feed(Signals(intensity, ToyMix.depthOf(intensity), build.next(intensity, TICK_MS)))
+        }
         publish()
     }
 

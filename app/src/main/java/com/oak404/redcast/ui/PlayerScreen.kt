@@ -108,6 +108,8 @@ import com.oak404.redcast.sync.AudioTap
 import com.oak404.redcast.sync.FeedbackEntry
 import com.oak404.redcast.sync.ToyLive
 import com.oak404.redcast.sync.ToySync
+import com.oak404.redcast.toys.ToyRun
+import com.oak404.redcast.toys.ToyOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -377,12 +379,22 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     )
                 }
                 if (toyMode != ToyMode.Off && !casting) {
-                    ToyControl(toyUi, toySync::toggle, viewModel::openSettings, Modifier.align(Alignment.BottomStart).padding(8.dp))
+                    val hasPartner = settings.toyPrefs.values.any { it.enabled && it.owner == ToyOwner.Partner }
+                    Column(Modifier.align(Alignment.BottomStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasPartner && toyUi.run == ToyRun.Running) {
+                            val partnerStopped by viewModel.toys.partnerStopped.collectAsStateWithLifecycle()
+                            PartnerControl(partnerStopped, toySync::togglePartner)
+                        }
+                        ToyControl(toyUi, toySync::toggle, viewModel::openSettings)
+                    }
                     if (settings.toyDev && viewModel.devUpdates && current != null) {
                         val live by toySync.live.collectAsStateWithLifecycle()
                         // The toy follows the player, which can be a step behind the page while it settles.
                         val onScreen = live.gifId == current.id
                         val devTrack = if (settings.toyPrepared) app.prepared[current.id] else null
+                        val sent by viewModel.toys.sent.collectAsStateWithLifecycle()
+                        val paired by viewModel.toys.status.collectAsStateWithLifecycle()
+                        val perToy = perToyLevels(sent, paired.toys)
                         ToyDevPanel(
                             creator = current.userName,
                             ui = toyUi,
@@ -390,6 +402,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             track = devTrack,
                             note = app.clipNotes[current.id],
                             saved = toyFeedback.size,
+                            perToy = perToy,
                             onFeedback = { label, note ->
                                 val now = toySync.live.value.takeIf { it.gifId == current.id } ?: ToyLive(current.id)
                                 app.toyFeedback.add(
@@ -404,6 +417,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                                         source = if (devTrack != null) "Prepared" else toyUi.source?.name,
                                         bpm = devTrack?.bpm,
                                         note = note,
+                                        toys = perToyLevels(viewModel.toys.sent.value, viewModel.toys.status.value.toys),
                                     ),
                                 )
                             },

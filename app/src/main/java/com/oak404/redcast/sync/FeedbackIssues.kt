@@ -61,6 +61,7 @@ fun feedbackMarkdown(entries: List<FeedbackEntry>, version: String): String {
             e.intensity?.let { out.append(", track ").append(String.format(Locale.US, "%.1f", it * 10)).append("/10") }
             e.source?.let { out.append(", ").append(it) }
             e.bpm?.let { out.append(" ").append(it).append("/min") }
+            if (e.toys.isNotBlank()) out.append(" · ").append(e.toys)
             if (e.note.isNotBlank()) out.append("\n  > ").append(e.note.trim().replace("\n", "\n  > "))
             out.append("\n")
         }

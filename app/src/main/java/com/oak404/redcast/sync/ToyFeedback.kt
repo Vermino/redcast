@@ -24,13 +24,15 @@ data class FeedbackEntry(
     val source: String?,
     val bpm: Int?,
     val note: String = "",
+    /** With several toys or motors: what each was sent, e.g. "Lush 6 · Edge 6/3". */
+    val toys: String = "",
     val atMs: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("gif", gifId).put("creator", creator).put("pos", positionMs).put("label", label)
         .put("level", level).put("ceiling", ceiling).put("intensity", intensity?.toDouble() ?: JSONObject.NULL)
         .put("source", source ?: JSONObject.NULL).put("bpm", bpm ?: JSONObject.NULL)
-        .put("note", note).put("at", atMs)
+        .put("note", note).put("toys", toys).put("at", atMs)
 
     companion object {
         fun from(json: JSONObject) = FeedbackEntry(
@@ -44,6 +46,7 @@ data class FeedbackEntry(
             source = json.optString("source").takeIf { !json.isNull("source") && it.isNotEmpty() },
             bpm = if (json.isNull("bpm")) null else json.optInt("bpm"),
             note = json.optString("note"),
+            toys = json.optString("toys"),
             atMs = json.optLong("at"),
         )
     }
@@ -98,6 +101,7 @@ fun feedbackReport(entries: List<FeedbackEntry>, version: String): String {
             e.intensity?.let { out.append(", track ").append(String.format(Locale.US, "%.1f", it * 10)).append("/10") }
             e.source?.let { out.append(", ").append(it) }
             e.bpm?.let { out.append(" ").append(it).append("/min") }
+            if (e.toys.isNotBlank()) out.append(" | ").append(e.toys)
             if (e.note.isNotBlank()) out.append(" | \"").append(e.note.trim()).append("\"")
             out.append("\n")
         }

@@ -115,6 +115,35 @@ serve the tracks from a small API instead of shipping them in the app; add
 pose tracking (hips) where a body is in view; and a thumbs up/down in the
 player to collect which tracks feel right.
 
+## Several toys
+
+Up to four toys can be paired at once, for one person with two toys (say an
+anal toy and a vibrator) or for two people. Tap a toy in Settings → Toys to
+set how it plays (`toys/ToyMix.kt`):
+
+- **Plays along**: off keeps the toy still while the others play.
+- **Strongest**: its own top, at or under the overall strength. Raising the
+  overall later doesn't raise a toy that was set lower.
+- **Follows**: the same clip reading, three ways.
+  - *Rhythm* is every stroke, as one toy has always played.
+  - *Depth* lets only the hard strokes through (below 0.35 is nothing, then
+    it opens up on a curve).
+  - *Build* is a slow follower: about 4 s to climb, 8 s to fall, so it swells
+    through a scene instead of pulsing.
+  - *Mirror* copies the first enabled toy.
+- **Whose**: Me or Partner. With any Partner toy, the player shows a "Stop
+  partner" button above the toy bubble. It stops and restarts just those
+  toys. The toy bubble's stop still stops everything.
+- **Split its motors** (toys with two functions): the first motor follows the
+  toy's role. A rotating, thrusting or sucking function takes Depth, or Rhythm
+  when the toy is on Depth. A pump (Max) takes Build. A second vibrator takes
+  the other of Rhythm and Depth. Off sends one level to all of them.
+
+The safety rules below hold per toy: the governor works out the readings
+once, every change goes to each toy's own mix, and every level is capped at
+the overall strength again in `ToyLink`. In dev builds the overlay shows
+what each toy was sent ("Nora 6/3 · Lush 4"), and toy feedback records it.
+
 ## Safety
 
 The rules come from Chronicle's ToyLink, whose Lovense code this is ported

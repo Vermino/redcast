@@ -333,3 +333,27 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
 }
 
 private val BUBBLE = 64.dp
+
+/**
+ * Co-play: the partner's own stop. It stops and restarts only the toys set to Partner; the main
+ * toy button still stops everything.
+ */
+@Composable
+fun PartnerControl(stopped: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .background(Color(0x99000000), RoundedCornerShape(20.dp))
+            .clickable(onClick = onToggle)
+            .padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (stopped) Icons.Default.PlayArrow else Icons.Default.Stop,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(if (stopped) "Partner stopped · resume" else "Stop partner", color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+}

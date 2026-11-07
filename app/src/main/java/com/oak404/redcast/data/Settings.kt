@@ -1,5 +1,6 @@
 package com.oak404.redcast.data
 
+import com.oak404.redcast.toys.ToyPref
 import org.json.JSONObject
 
 enum class AppTheme(val label: String) {
@@ -65,6 +66,8 @@ data class Settings(
     val toyPrepared: Boolean = true,
     /** Dev builds: show the track, notes and feedback buttons over the player. */
     val toyDev: Boolean = false,
+    /** How each paired toy plays, by its Bluetooth address. */
+    val toyPrefs: Map<String, ToyPref> = emptyMap(),
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
 ) {
@@ -82,6 +85,7 @@ data class Settings(
         .put("toyResponse", toyResponse.name)
         .put("toyPrepared", toyPrepared)
         .put("toyDev", toyDev)
+        .put("toyPrefs", JSONObject().also { all -> toyPrefs.forEach { (address, pref) -> all.put(address, pref.toJson()) } })
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
 }
@@ -102,6 +106,9 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyResponse = enumOr(json.optString("toyResponse"), defaults.toyResponse),
         toyPrepared = json.optBoolean("toyPrepared", defaults.toyPrepared),
         toyDev = json.optBoolean("toyDev", defaults.toyDev),
+        toyPrefs = json.optJSONObject("toyPrefs")?.let { all ->
+            all.keys().asSequence().mapNotNull { address -> all.optJSONObject(address)?.let { address to ToyPref.from(it) } }.toMap()
+        }.orEmpty(),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
     )

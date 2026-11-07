@@ -75,6 +75,7 @@ import com.oak404.redcast.data.ToyResponse
 import com.oak404.redcast.data.VideoQuality
 import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.ToyLink
+import com.oak404.redcast.toys.ToyPref
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -266,8 +267,11 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                 modifier = Modifier.clickable { toys.pick(found.address) },
             )
         }
+        var editing by remember { mutableStateOf<String?>(null) }
         status.toys.forEach { toy ->
             val connected = toy.state == "connected"
+            val model = Lovense.MODELS.firstOrNull { it.key == toy.modelKey } ?: Lovense.UNKNOWN
+            val pref = settings.toyPrefs[toy.address] ?: ToyPref()
             val state = when (toy.state) {
                 "connected" -> "Connected" + (toy.battery?.let { " · battery $it%" } ?: "")
                 "connecting" -> "Connecting…"
@@ -277,7 +281,14 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
             ListItem(
                 leadingContent = { AnimatedToyIcon(toy.modelKey, level = 0, ceiling = 1, active = connected, size = 48.dp) },
                 headlineContent = { Text(toy.modelName.takeIf { it != Lovense.UNKNOWN.name } ?: toy.name) },
-                supportingContent = { Text(state) },
+                supportingContent = {
+                    Column {
+                        Text(state)
+                        if (status.toys.size > 1 || pref != ToyPref()) {
+                            Text(toyPrefSummary(pref, settings.toyCeiling, model) + " · tap to change", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
                 trailingContent = {
                     androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = connected, onClick = { toys.test(toy.address) }) { Text("Test") }
@@ -287,7 +298,21 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                     }
                 },
                 colors = rowColors,
+                modifier = Modifier.clickable { editing = toy.address },
             )
+            if (editing == toy.address) {
+                ToyPrefDialog(
+                    name = toy.modelName.takeIf { it != Lovense.UNKNOWN.name } ?: toy.name,
+                    model = model,
+                    pref = pref,
+                    ceiling = settings.toyCeiling,
+                    onSave = { saved ->
+                        viewModel.updateSettings { it.copy(toyPrefs = it.toyPrefs + (toy.address to saved)) }
+                        editing = null
+                    },
+                    onDismiss = { editing = null },
+                )
+            }
         }
         if (setUp && ready && status.toys.size < ToyLink.MAX_TOYS) {
             Row(if (status.scanning) "Looking for toys…" else "Add another toy", null) { toys.scan() }
