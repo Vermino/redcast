@@ -78,7 +78,7 @@ base, keep = sys.argv[1], int(sys.argv[2])
 dev = [r for r in json.load(sys.stdin) if r["tag_name"].startswith("v" + base + ".")]
 dev.sort(key=lambda r: int(r["tag_name"].rsplit(".", 1)[1]), reverse=True)
 for r in dev[keep:]: print(r["id"], r["tag_name"])
-' "$base" "$keep" | while read -r old_id old_tag; do
+' "$base" "$keep" | tr -d '' | while read -r old_id old_tag; do
     forge-api DELETE "/repos/$repo/releases/$old_id" >/dev/null
     forge-api DELETE "/repos/$repo/tags/$old_tag" >/dev/null || true
     git tag -d "$old_tag" >/dev/null 2>&1 || true
