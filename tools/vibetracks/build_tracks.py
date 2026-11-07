@@ -232,10 +232,17 @@ def stroke_velocity(cells):
         previous_tail = (start, total)
         t = taper[:n]
         velocity[start : start + n] += total * t
+        # The clip's first and last windows count fully out to its ends, so a
+        # stroke that's there from the start is sure from the start.
+        t_sure = t.copy()
+        if start == starts[0]:
+            t_sure[: n // 2] = t.max()
+        if start == starts[-1]:
+            t_sure[n // 2 :] = t.max()
         weight[start : start + n] += t
         # Noise and pans repeat at about 0.3 by chance; a real stroke is well above.
         sure = float(np.clip((strength_best - RHYTHM_NOISE) / RHYTHM_SPAN, 0, 1))
-        confidence[start : start + n] = np.maximum(confidence[start : start + n], sure * t / t.max())
+        confidence[start : start + n] = np.maximum(confidence[start : start + n], sure * t_sure / t.max())
         if sure > 0.3 and lag_best:
             periods.append(lag_best / FPS)
     velocity = np.divide(velocity, weight, out=np.zeros_like(velocity), where=weight > 0)
@@ -338,6 +345,33 @@ STOPPED = 0.3
 # How much of a gentle stroke's level stays between hits.
 TROUGH = 0.6
 ACCENT = 0.15
+# Rhythm confidence from which a stroke counts as locked (fully at +LOCK_SPAN).
+LOCK_FROM = 0.5
+LOCK_SPAN = 0.3
+# A locked stroke only counts as stopped under this share of the clip's usual action.
+LOCKED_STOPPED = 0.1
+# Motion without a stroke counts in full up to LOOSE_BURST times the clip's
+# usual motion (and at least LOOSE_KNEE frame widths a second), and fades out
+# by twice that: a burst that far above the rest of the clip is a body right
+# at the lens, a camera move or a change of position, not the sex.
+LOOSE_KNEE = 0.2
+LOOSE_BURST = 3.0
+# How much of its trough a locked stroke loses (1: back to 0 between thrusts).
+SWING = 1.0
+# The hit's curve: a narrow peak on a loose stroke, a broad one on a locked
+# stroke, so it still lands with levels going out every 100 ms.
+HIT_POWER = 1.5
+HIT_POWER_LOCKED = 1.0
+DRIVE_POWER = 0.8
+# A locked stroke going at a moderate pace (from FLOOR_FROM on the fixed scale,
+# fully FLOOR_SPAN above it) drives at least this hard.
+LOCKED_FLOOR = 0.55
+FLOOR_FROM = 0.1
+FLOOR_SPAN = 0.15
+# Action this hard (on the fixed scale) is going whatever the clip's usual:
+# a warm-up isn't a pause just because the clip gets much harder later.
+GOING = 0.07
+GOING_SPAN = 0.05
 
 
 def smooth(values, rise_s, fall_s):
@@ -366,18 +400,49 @@ def stroke_depth(velocity, cuts):
     ]) / WIDTH
 
 
-def strength(hard):
+def strength(hard, locked=None, scale=None):
     """How hard to drive the toy (0-1), from how hard the action goes (1 is
     full on the fixed scale). Mostly on that fixed scale, so slow, shallow
     sex stays gentle and deep or fast sex runs hard in any clip, with some of
     the clip's own scale so a calm clip still moves. When the action stops,
     it drops to nothing within about half a second."""
-    usual = np.percentile(hard, 75)
-    fixed = np.clip(hard, 0, 1) ** 0.8
-    own = np.clip(hard / (np.percentile(hard, 95) + 1e-9), 0, 1)
+    scale = hard if scale is None else scale
+    usual = np.percentile(scale, 75)
+    fixed = np.clip(hard, 0, 1) ** DRIVE_POWER
+    own = np.clip(hard / (np.percentile(scale, 95) + 1e-9), 0, 1)
     drive = 0.7 * fixed + 0.3 * own
-    moving = np.clip((hard / (usual + 1e-9) - STOPPED) / 0.3, 0, 1)
+    # A slow but steady stroke is still going: a locked stroke only counts as
+    # stopped far below the clip's usual, and anything over GOING is going.
+    stopped = STOPPED if locked is None else STOPPED - (STOPPED - LOCKED_STOPPED) * locked
+    moving = np.clip((hard / (usual + 1e-9) - stopped) / 0.3, 0, 1)
+    moving = np.maximum(moving, np.clip((hard - GOING) / GOING_SPAN, 0, 1))
+    # A locked stroke at a moderate pace keeps a floor.
+    if locked is not None:
+        drive = np.maximum(drive, LOCKED_FLOOR * locked * np.clip((hard - FLOOR_FROM) / FLOOR_SPAN, 0, 1))
     return smooth(drive * moving, 0.15, 0.35)
+
+
+def hold_edges(confidence):
+    """The clip's first and last half window hold the confidence found at the
+    middle of that window, instead of fading in from 0 over the first 2 s
+    (readings saved before stroke_velocity did this themselves)."""
+    conf = confidence.copy()
+    c = int(WINDOW_S / 2 * FPS)
+    if len(conf) > 2 * c:
+        conf[:c] = np.maximum(conf[:c], conf[c])
+        conf[-c:] = np.maximum(conf[-c:], conf[-c - 1])
+    return conf
+
+
+def local_swing(hit, period_steps):
+    """Each stroke stretched to run from 0 to 1: the hit against the lowest
+    and highest it reaches within about one stroke either side."""
+    half = max(2, int(round(period_steps)))
+    n = len(hit)
+    lo = np.array([hit[max(0, i - half) : i + half + 1].min() for i in range(n)])
+    hi = np.array([hit[max(0, i - half) : i + half + 1].max() for i in range(n)])
+    span = hi - lo
+    return np.where(span > 0.1, np.clip((hit - lo) / np.maximum(span, 1e-6), 0, 1), hit)
 
 def analyse(path, audio_path=None):
     """The raw readings of a clip, kept so the fusion can be retuned without
@@ -407,7 +472,7 @@ def build_track(path, duration, audio_path=None, signals_path=None):
     return fuse(signals, duration)
 
 
-def fuse(signals, duration):
+def fuse(signals, duration, debug=None):
     velocity, confidence, cuts, times = signals["velocity"], signals["confidence"], signals["cuts"], signals["times"]
     periods = list(signals["periods"])
     speed = signals["speed"]
@@ -416,19 +481,25 @@ def fuse(signals, duration):
     steps = int(np.ceil(duration / STEP_S))
     out_t = np.arange(steps) * STEP_S
     pos = resample(times, position, out_t)
-    conf = resample(times, confidence, out_t)
+    conf = resample(times, hold_edges(confidence), out_t)
+    locked = np.clip((conf - LOCK_FROM) / LOCK_SPAN, 0, 1)
     # How hard the action goes, in frame widths a second: the stroke's own
     # speed where there's a stroke, all the motion on screen where there isn't.
     per_second = FPS / WIDTH
     stroke_speed = np.sqrt(moving_average(resample(times, velocity, out_t) ** 2, 0.6 / STEP_S)) * per_second
     motion = moving_average(resample(times, speed, out_t), 0.6 / STEP_S) * per_second
+    knee = max(LOOSE_KNEE, LOOSE_BURST * float(np.median(motion)))
+    loose_motion = np.where(motion <= knee, motion, knee * np.clip((2 * knee - motion) / knee, 0, 1))
     depth = resample(times, stroke_depth(velocity, cuts), out_t)
     # In a clip that mostly strokes, losing the stroke means the action
     # stopped; only a clip without a steady stroke follows any motion instead.
     stroking = float(np.mean(conf))
     loose_share = (1 - conf) * (1 - stroking)
-    hard = (conf * np.clip(0.5 * stroke_speed / FULL_ACTION + 0.5 * depth / FULL_DEPTH, 0, 1.5)
-            + loose_share * motion / FULL_ACTION)
+    stroke_hard = conf * np.clip(0.5 * stroke_speed / FULL_ACTION + 0.5 * depth / FULL_DEPTH, 0, 1.5)
+    hard = stroke_hard + loose_share * loose_motion / FULL_ACTION
+    # The clip's own scale still counts all its motion, so taking out the
+    # bursts doesn't make the rest of the clip seem busier.
+    hard_all = stroke_hard + loose_share * motion / FULL_ACTION
     energy = normalise(moving_average(resample(times, speed, out_t), 0.2 / STEP_S))
 
     audio = (signals["flux"], signals["db"]) if "flux" in signals else None
@@ -457,11 +528,17 @@ def fuse(signals, duration):
     else:
         report.update(audio=False)
 
-    drive = strength(hard)
-    hit = np.clip((1 + sign * np.roll(pos, shift)) / 2, 0, 1) ** 1.5
+    drive = strength(hard, locked, hard_all)
+    hit = np.clip((1 + sign * np.roll(pos, shift)) / 2, 0, 1)
+    # A locked stroke swings fully every time: each stroke runs from its own
+    # low to its own high, not to the loudest of the last few seconds.
+    period_steps = (float(np.median(periods)) if periods else 0.5) / STEP_S
+    power = HIT_POWER + (HIT_POWER_LOCKED - HIT_POWER) * locked
+    hit = (locked * local_swing(hit, period_steps) + (1 - locked) * hit) ** power
     # Deep strokes swing from nothing to full on every hit; shallow ones ride
-    # a softer wave.
-    trough = TROUGH * (1 - np.clip(depth / FULL_DEPTH, 0, 1))
+    # a softer wave, unless the stroke is locked: then it goes back near 0
+    # between thrusts.
+    trough = TROUGH * (1 - np.clip(depth / FULL_DEPTH, 0, 1)) * (1 - SWING * locked)
     stroke_level = drive * (trough + (1 - trough) * hit)
     # Where the picture has no clear stroke but the sound has a beat, the beat leads.
     beat = moving_average(onset, 0.15 / STEP_S)
@@ -469,6 +546,10 @@ def fuse(signals, duration):
     loose = drive * (audio_conf * (0.4 + 0.6 * beat) + (1 - audio_conf) * (0.7 + 0.3 * energy))
     level = conf * stroke_level + loose_share * loose + ACCENT * onset * drive
     level = np.clip(level, 0, 1)
+    if debug is not None:
+        debug.update(conf=conf, hard=hard, drive=drive, depth=depth, hit=hit, onset=onset, pos=pos,
+                     stroke_speed=stroke_speed, motion=motion, loose_share=loose_share, level=level,
+                     stroking=stroking, audio_conf=audio_conf)
     report["drive_p50"] = round(float(np.median(drive)), 2)
     report["speed_p90"] = round(float(np.percentile(stroke_speed, 90)), 3)
     report["depth_p90"] = round(float(np.percentile(depth, 90)), 3)
@@ -510,8 +591,17 @@ def rebuild(args):
 
 
 def write(args, tracks, reports):
+    data = {"v": 1, "built": int(time.time()), "tracks": tracks}
+    # The app's "Toy test" list (from test_list.py) rides along in the same file: keep it.
+    for source in (args.merge, args.out):
+        if source and os.path.exists(source):
+            with open(source) as existing:
+                kept = json.load(existing).get("testList")
+            if kept:
+                data["testList"] = kept
+                break
     with open(args.out, "w") as out:
-        json.dump({"v": 1, "built": int(time.time()), "tracks": tracks}, out, separators=(",", ":"))
+        json.dump(data, out, separators=(",", ":"))
     if args.report:
         with open(args.report, "w") as out:
             json.dump(reports, out, indent=1)

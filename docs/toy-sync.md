@@ -89,6 +89,49 @@ raw readings kept (`--signals`, then `--from-signals` to fuse them again in
 seconds), the same clips now rest at 0 through the pause, swing 0-8 on the
 deep thrusts and stay at 0-3 through the slow start.
 
+The second owner test (2026-11-07, 288 labelled moments in issues #2 and
+#3) changed four rules. `tools/vibetracks/score_feedback.py` checks each
+labelled moment against the old tracks:
+
+- **Sure from the start.** Rhythm confidence used to fade in over a clip's
+  first 2 s (and out over its last), so loops started silent. The first and
+  last windows now count fully out to the clip's ends.
+- **Slow, steady strokes keep going.** A locked stroke (confidence over 0.5)
+  only counts as stopped below a tenth of the clip's usual action, not 0.3.
+  Any action over 0.07 on the fixed scale counts as going, so a warm-up isn't
+  read as a pause because the clip gets harder later. A locked stroke at a
+  moderate pace drives at least 0.55.
+- **Bursts aren't sex.** Motion without a stroke counts up to 3 times the
+  clip's usual motion, and fades out by 6 times. That much unrhythmic
+  movement is a body at the lens or a change of position. The clip's own
+  scale still counts the bursts.
+- **Deeper swing on locked strokes.** Each stroke is stretched to run from
+  its own low to its own high, and goes back to 0 between thrusts. The peak
+  is broader (power 1, not 1.5), so it still lands when levels go out every
+  100 ms.
+
+Results on the labelled moments:
+
+| Label | Count | Moved the right way | Already met before |
+| --- | --- | --- | --- |
+| Should go | 63 | 39 | 0 |
+| Should stop | 41 | 25 more | 4 |
+| Too weak | 6 | 1 | 0 |
+| Good | 145 | 144 stay within 1.5/10 | |
+
+Between strokes, grackle's level now drops below 1/10 where it used to
+stay near 2. Peaks are unchanged, and cero's rise from 7 to 9. What's still
+wrong:
+
+- actualnavajowhitehydra: 12 "Should stop" and 6 "Should go" are unchanged.
+  The motion there looks the same as the motion that should play.
+- ancientilliterateblacknorwegianelkhound: the "Should go" section has a
+  stroke that barely moves, the same as kestrel's slow start, which the
+  owner wanted gentle.
+- Off-beat: the picture's strokes already line up with the slaps where the
+  sound has any. Most off-beat labels fell where the track was 0 or still
+  ramping in, and the onset alignment didn't change.
+
 It takes about 8 s a clip on a laptop CPU. Some mobile files leave the sound
 out, so it fetches the full file for sound when the API says there is some.
 
