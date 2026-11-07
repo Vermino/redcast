@@ -48,7 +48,9 @@ if [ -z "$notes" ]; then
     if [ -n "$last" ]; then notes=$(git log --format='- %s' "$last..HEAD"); else notes=$(git log -1 --format='- %s'); fi
 fi
 
-./gradlew -q :app:testDebugUnitTest :app:assembleRelease -PdevBuild="$build" -PdevUpdatesTokenFile="$token_file"
+feedback_file="$(dirname "$token_file")/redcast-feedback-token"
+[ -s "$feedback_file" ] || echo "No feedback token at $feedback_file: this build can share feedback as text only." >&2
+./gradlew -q :app:testDebugUnitTest :app:assembleRelease -PdevBuild="$build" -PdevUpdatesTokenFile="$token_file" -PdevFeedbackTokenFile="$feedback_file"
 # Inside the checkout's ignored build folder: Windows curl can't read MSYS paths like /tmp.
 apk_dir=app/build/dev-publish
 rm -rf "$apk_dir" && mkdir -p "$apk_dir"
