@@ -20,6 +20,8 @@ class SelfInstaller(private val context: Context) {
     /** Whether an update would go in without the person having to confirm it. */
     fun canUpdateSilently(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        // Without "Install unknown apps" Android would stop to ask, which it can't do in the background.
+        if (!context.packageManager.canRequestPackageInstalls()) return false
         val installer = runCatching {
             context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
         }.getOrNull()
