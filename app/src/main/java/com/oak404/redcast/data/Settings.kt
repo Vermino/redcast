@@ -54,6 +54,7 @@ data class Settings(
     val toyCeiling: Int = TOY_DEFAULT_CEILING,
     val motionArea: MotionArea = MotionArea.Whole,
     val listDiscovery: Boolean = true,
+    val checkForUpdates: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("theme", theme.name)
@@ -67,6 +68,7 @@ data class Settings(
         .put("toyCeiling", toyCeiling)
         .put("motionArea", motionArea.name)
         .put("listDiscovery", listDiscovery)
+        .put("checkForUpdates", checkForUpdates)
 }
 
 internal fun settingsFrom(json: JSONObject): Settings {
@@ -83,6 +85,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
+        checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
     )
 }
 
