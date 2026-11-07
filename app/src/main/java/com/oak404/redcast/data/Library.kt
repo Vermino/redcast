@@ -106,6 +106,16 @@ class Library(context: Context) {
         saveLists(_lists.value + (name to remaining))
     }
 
+    /**
+     * Fill list [name] with [gifs] once per [stamp]: a new set replaces the
+     * old, but clips removed by hand stay gone until the next set.
+     */
+    fun seedList(name: String, gifs: List<Gif>, stamp: Long) {
+        if (prefs.getLong(KEY_SEEDED_LIST + name, 0L) == stamp) return
+        saveLists(_lists.value + (name to gifs))
+        prefs.edit().putLong(KEY_SEEDED_LIST + name, stamp).apply()
+    }
+
     private fun saveLists(lists: Map<String, List<Gif>>) {
         _lists.value = lists
         persist(KEY_LISTS) { listsJson(_lists.value).toString() }
@@ -157,6 +167,7 @@ class Library(context: Context) {
         const val KEY_TASTE = "taste"
         const val KEY_LISTS = "lists"
         const val KEY_SEEDED = "seeded_from_likes"
+        private const val KEY_SEEDED_LIST = "seeded_list_"
         const val KEY_SETTINGS = "settings"
         const val KEY_HISTORY = "history"
         const val KEY_SEARCHES = "searches"

@@ -1,5 +1,7 @@
 package com.oak404.redcast.sync
 
+import com.oak404.redcast.data.Gif
+import com.oak404.redcast.data.parseGif
 import org.json.JSONObject
 
 /**
@@ -10,9 +12,14 @@ import org.json.JSONObject
  */
 class PreparedTracks(private val load: () -> String?) {
 
+    private val file: JSONObject? by lazy { runCatching { load()?.let(::JSONObject) }.getOrNull() }
+
     private val tracks: Map<String, MotionTimeline> by lazy {
-        runCatching { load()?.let(::parse) }.getOrNull().orEmpty()
+        runCatching { file?.let(::parse) }.getOrNull().orEmpty()
     }
+
+    /** Clips picked to try the tracks on, for a list in the app, or null. */
+    val testList: TestList? by lazy { runCatching { file?.let(::parseTestList) }.getOrNull() }
 
     operator fun get(id: String): MotionTimeline? = tracks[id]
 
@@ -22,8 +29,10 @@ class PreparedTracks(private val load: () -> String?) {
         const val ASSET = "vibetracks.json"
 
         /** Tracks file: `{"v":1,"tracks":{"<id>":{"step":50,"bpm":96,"levels":[0..100,...]}}}`. */
-        fun parse(text: String): Map<String, MotionTimeline> {
-            val all = JSONObject(text).optJSONObject("tracks") ?: return emptyMap()
+        fun parse(text: String): Map<String, MotionTimeline> = parse(JSONObject(text))
+
+        fun parse(json: JSONObject): Map<String, MotionTimeline> {
+            val all = json.optJSONObject("tracks") ?: return emptyMap()
             val out = HashMap<String, MotionTimeline>(all.length())
             for (id in all.keys()) {
                 val track = all.getJSONObject(id)
@@ -36,5 +45,16 @@ class PreparedTracks(private val load: () -> String?) {
             }
             return out
         }
+
+        /** `"testList":{"name":"Toy test","gifs":[<API gif>,...]}`, stamped with the file's build time. */
+        fun parseTestList(json: JSONObject): TestList? {
+            val list = json.optJSONObject("testList") ?: return null
+            val raw = list.optJSONArray("gifs") ?: return null
+            val gifs = (0 until raw.length()).mapNotNull { parseGif(raw.getJSONObject(it)) }
+            val name = list.optString("name").ifEmpty { return null }
+            return if (gifs.isEmpty()) null else TestList(name, gifs, json.optLong("built"))
+        }
     }
+
+    data class TestList(val name: String, val gifs: List<Gif>, val built: Long)
 }

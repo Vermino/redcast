@@ -122,6 +122,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         checkForUpdates(manual = false)
+        // Clips picked to try prepared toy tracks on.
+        viewModelScope.launch(Dispatchers.IO) {
+            app.prepared.testList?.let { library.seedList(it.name, it.gifs, it.built) }
+        }
         viewModelScope.launch {
             if (session.signedIn.value) refreshAccount()
             session.signedIn.drop(1).collect { signedIn ->

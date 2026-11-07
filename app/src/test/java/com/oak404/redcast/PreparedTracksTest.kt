@@ -27,6 +27,19 @@ class PreparedTracksTest {
     }
 
     @Test
+    fun readsTheTestListWithItsBuildTime() {
+        val gif = """{"id":"x","userName":"u","type":1,"gallery":null,"urls":{"hd":"h","sd":"s"}}"""
+        val image = """{"id":"y","type":2,"urls":{"hd":"h"}}"""
+        val list = PreparedTracks {
+            """{"built":42,"tracks":{},"testList":{"name":"Toy test","gifs":[$gif,$image]}}"""
+        }.testList!!
+        assertEquals("Toy test", list.name)
+        assertEquals(listOf("x"), list.gifs.map { it.id })
+        assertEquals(42L, list.built)
+        assertNull(PreparedTracks { """{"tracks":{}}""" }.testList)
+    }
+
+    @Test
     fun aMissingOrBrokenFileMeansNoTracks() {
         assertEquals(0, PreparedTracks { null }.size)
         assertEquals(0, PreparedTracks { "not json" }.size)

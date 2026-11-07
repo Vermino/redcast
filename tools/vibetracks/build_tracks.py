@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 import cv2
@@ -65,6 +66,25 @@ def trending(count):
         gifs += [g for g in batch if g.get("type") == 1 and g.get("urls", {}).get("sd")]
         page += 1
     return gifs[:count]
+
+
+def by_tags(tags, per_tag):
+    """The most trending clips for each tag, without repeats."""
+    token = get_json(f"{API}/v2/auth/temporary")["token"]
+    seen, gifs = set(), []
+    for tag in tags:
+        query = urllib.parse.urlencode({"tags": tag, "order": "trending", "count": 40, "page": 1})
+        taken = 0
+        for gif in get_json(f"{API}/v2/gifs/search?{query}", token).get("gifs", []):
+            if taken >= per_tag:
+                break
+            if gif["id"] in seen or gif.get("type") != 1 or not gif.get("urls", {}).get("sd"):
+                continue
+            seen.add(gif["id"])
+            gif["_tag"] = tag
+            gifs.append(gif)
+            taken += 1
+    return gifs
 
 
 def download(url, path):
@@ -378,12 +398,21 @@ def main():
     parser.add_argument("--out", required=True, help="tracks JSON to write")
     parser.add_argument("--report", help="per-clip report JSON")
     parser.add_argument("--keep", action="store_true", help="keep the downloaded clips")
+    parser.add_argument("--tags", help="comma-separated tags to take clips from instead of Trending")
+    parser.add_argument("--per-tag", type=int, default=10)
+    parser.add_argument("--merge", help="tracks JSON to add to (its clips are kept unless rebuilt)")
     args = parser.parse_args()
     os.makedirs(args.work, exist_ok=True)
 
-    gifs = trending(args.count)
-    print(f"{len(gifs)} trending clips", flush=True)
+    if args.tags:
+        gifs = by_tags([t.strip() for t in args.tags.split(",") if t.strip()], args.per_tag)
+    else:
+        gifs = trending(args.count)
+    print(f"{len(gifs)} clips", flush=True)
     tracks, reports = {}, {}
+    if args.merge and os.path.exists(args.merge):
+        with open(args.merge) as existing:
+            tracks.update(json.load(existing).get("tracks", {}))
     for number, gif in enumerate(gifs, 1):
         path = os.path.join(args.work, gif["id"] + ".mp4")
         sound_path = None
@@ -404,6 +433,9 @@ def main():
                         os.remove(leftover)
         report["seconds"] = round(time.time() - started, 1)
         report["has_audio_api"] = bool(gif.get("hasAudio"))
+        report["user"] = gif.get("userName")
+        report["tag"] = gif.get("_tag")
+        report["duration"] = round(float(gif.get("duration") or 0))
         reports[gif["id"]] = report
         if levels:
             tracks[gif["id"]] = {"step": int(STEP_S * 1000), "bpm": report.get("bpm"), "levels": levels}
