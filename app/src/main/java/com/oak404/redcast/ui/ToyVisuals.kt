@@ -211,6 +211,7 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
         ui.reading -> "Reading motion"
         ui.failed -> "Can't read motion"
         ui.source == SyncSource.Sound -> "Sound"
+        ui.source == SyncSource.Prepared -> "Prepared" + (ui.bpm?.let { " · $it/min" } ?: "")
         ui.source == SyncSource.Motion -> "Motion" + (ui.bpm?.let { " · $it/min" } ?: "")
         ui.source == SyncSource.MotionNoSound -> "No sound · motion" + (ui.bpm?.let { " · $it/min" } ?: "")
         else -> ""

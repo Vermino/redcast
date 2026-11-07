@@ -128,7 +128,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val app = RedcastApp.get(context)
     val tap = remember { AudioTap() }
     val player = remember { app.createPlayer(tap) }
-    val toySync = remember { ToySync(viewModel.toys, app.motion, viewModel.library.settings, scope) }
+    val toySync = remember { ToySync(viewModel.toys, app.motion, app.prepared, viewModel.library.settings, scope) }
     val toyUi by toySync.ui.collectAsStateWithLifecycle()
     val currentGifs by rememberUpdatedState(gifs)
     var queuedCount by remember { mutableIntStateOf(0) }

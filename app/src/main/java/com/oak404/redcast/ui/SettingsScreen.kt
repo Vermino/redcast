@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.oak404.redcast.RedcastApp
 import com.oak404.redcast.data.AppTheme
 import com.oak404.redcast.data.FeedLayout
 import com.oak404.redcast.data.MotionArea
@@ -205,6 +206,7 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
 private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
     val context = LocalContext.current
     val toys = viewModel.toys
+    val app = RedcastApp.get(context)
     val status by toys.status.collectAsStateWithLifecycle()
     val askPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -298,6 +300,12 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
             Choices("Motion from", MotionArea.entries, settings.motionArea, MotionArea::label) { choice ->
                 viewModel.updateSettings { it.copy(motionArea = choice) }
             }
+            Toggle(
+                "Prepared tracks",
+                "Some clips have a closer reading made ahead of time; they follow it instead. " +
+                    "${app.prepared.size} clips so far.",
+                settings.toyPrepared,
+            ) { on -> viewModel.updateSettings { it.copy(toyPrepared = on) } }
         }
         CeilingSlider(settings.toyCeiling) { value -> viewModel.updateSettings { it.copy(toyCeiling = value) } }
         if (Links.LOVENSE_AFFILIATE.isNotEmpty()) {

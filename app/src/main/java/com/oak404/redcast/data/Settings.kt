@@ -61,6 +61,8 @@ data class Settings(
     val toyCeiling: Int = TOY_DEFAULT_CEILING,
     val motionArea: MotionArea = MotionArea.Whole,
     val toyResponse: ToyResponse = ToyResponse.Balanced,
+    /** Follow a clip's prepared vibe track when it has one. */
+    val toyPrepared: Boolean = true,
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
 ) {
@@ -76,6 +78,7 @@ data class Settings(
         .put("toyCeiling", toyCeiling)
         .put("motionArea", motionArea.name)
         .put("toyResponse", toyResponse.name)
+        .put("toyPrepared", toyPrepared)
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
 }
@@ -94,6 +97,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
         toyResponse = enumOr(json.optString("toyResponse"), defaults.toyResponse),
+        toyPrepared = json.optBoolean("toyPrepared", defaults.toyPrepared),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
     )

@@ -25,6 +25,7 @@ import com.oak404.redcast.data.RedgifsApi
 import com.oak404.redcast.data.Updates
 import com.oak404.redcast.sync.AudioTap
 import com.oak404.redcast.sync.MotionAnalyzer
+import com.oak404.redcast.sync.PreparedTracks
 import com.oak404.redcast.toys.ToyLink
 import kotlinx.coroutines.MainScope
 import okhttp3.OkHttpClient
@@ -44,6 +45,9 @@ class RedcastApp : Application() {
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
     val toys by lazy { ToyLink(this) { library.settings.value.toyCeiling } }
     val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }
+    val prepared by lazy {
+        PreparedTracks { runCatching { assets.open(PreparedTracks.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
+    }
 
     @get:OptIn(UnstableApi::class)
     private val videoCache by lazy {

@@ -54,6 +54,53 @@ varies far more than presence: average levels ran from -68 to -12 dBFS, and
 several tracks are near-silent room tone, which is why the follower adapts
 per clip.
 
+## Prepared tracks (prototype)
+
+`tools/vibetracks/build_tracks.py` reads clips ahead of time on a computer,
+where there is time to look harder than the phone can before a clip plays,
+and writes `app/src/main/assets/vibetracks.json`: per clip id, a level 0-100
+every 50 ms. In the player a clip with a track follows it whatever the mode
+(the bubble says "Prepared"); Settings → Toys → Prepared tracks turns that
+off to compare with the live reading.
+
+How it reads a clip:
+
+- Dense optical flow (OpenCV DIS) on every frame at 15 fps, pooled into an
+  8x8 grid of cells.
+- In each 4-second window, the cell whose motion along its own main axis
+  repeats most strongly (a stroke every 0.3-1.5 s) is the action, wherever
+  it is in the frame; cells moving with it join in. Summed, that motion is
+  the stroke position. Cuts restart it.
+- The sound's onsets (slaps) choose which end of the stroke is the hit and
+  the picture-to-sound offset (within 0.3 s), add a small accent, and lead
+  where the picture has no clear stroke but the sound has a beat. Loudness
+  joins the motion in setting how hard a scene is going.
+- Each clip's busiest moments reach the ceiling; a scene that never stops
+  never drops to nothing.
+
+It takes about 8 s a clip on a laptop CPU. Some mobile files leave the sound
+out, so it fetches the full file for sound when the API says there is some.
+
+Checked on synthetic clips (a textured block stroking at 45-150 a minute
+over a smoothly panning, noisy background, at 24, 25 and 30 fps): it finds
+the right rate every time and pulses once per stroke, while clips with only
+a pan or noise score far below the stroke threshold (0.19 against 0.86).
+Flow is measured between every frame and shared out by time: sampling 24 fps
+down to 15 first made a false 180-a-minute rhythm.
+
+On the 48 Trending clips bundled on 2026-11-07, 12 have clearly locked
+strokes, 9 partly, and 27 none the picture can show (close-ups, still
+shots, cuts), where motion level and the sound's beat lead instead. There is
+no ground truth short of feeling it: where a clip has sound, its motion rate
+matched its slap rate in 13 of 36, but only 5 clips have a clean slap beat,
+so that measure says little either way. The owner's feel test against the
+live modes is the real check.
+
+Next, if it feels better: run it on a schedule for new Trending clips and
+serve the tracks from a small API instead of shipping them in the app; add
+pose tracking (hips) where a body is in view; and a thumbs up/down in the
+player to collect which tracks feel right.
+
 ## Safety
 
 The rules come from Chronicle's ToyLink, whose Lovense code this is ported

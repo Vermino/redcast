@@ -28,6 +28,8 @@ enum class SyncSource {
     Motion,
     /** Sound mode, but this clip is silent. */
     MotionNoSound,
+    /** The clip's vibe track, made ahead of time. */
+    Prepared,
 }
 
 data class ToySyncUi(
@@ -59,6 +61,7 @@ data class ToySyncUi(
 class ToySync(
     private val toys: ToyLink,
     private val analyzer: MotionAnalyzer,
+    private val prepared: PreparedTracks,
     private val settings: StateFlow<Settings>,
     private val scope: CoroutineScope,
 ) {
@@ -133,7 +136,11 @@ class ToySync(
 
     /** Read the motion of these clips ahead of time, where the mode needs it. */
     fun prepare(gifs: List<Gif>, urlOf: (Gif) -> String) {
-        val wanted = if (settings.value.toyMode == ToyMode.Off) emptyList() else gifs.filter { sourceFor(it) != SyncSource.Sound }
+        val wanted = if (settings.value.toyMode == ToyMode.Off) {
+            emptyList()
+        } else {
+            gifs.filter { sourceFor(it).let { source -> source == SyncSource.Motion || source == SyncSource.MotionNoSound } }
+        }
         // Clips scrolled past aren't worth reading any more.
         val keys = wanted.map { key(it) }.toSet()
         reading.filterKeys { it !in keys }.values.forEach { it.cancel() }
@@ -157,12 +164,15 @@ class ToySync(
             return publish()
         }
         val timeline = timelines[key(gif)]
-        val intensity = when {
-            sourceFor(gif) == SyncSource.Sound -> tap.intensityAt()
+        val intensity = when (sourceFor(gif)) {
+            SyncSource.Prepared -> prepared[gif.id]?.intensityAt(positionMs)
+            SyncSource.Sound -> tap.intensityAt()
+            else -> when {
             timeline != null -> timeline.intensityAt(positionMs)
             // Motion isn't read yet: a clip with sound follows that meanwhile.
             gif.hasAudio -> tap.intensityAt()
             else -> null
+            }
         }
         // Nothing to follow yet (buffering, still reading): the governor goes quiet by itself.
         if (intensity != null) governor.feed(intensity)
@@ -170,6 +180,7 @@ class ToySync(
     }
 
     private fun sourceFor(gif: Gif): SyncSource = when {
+        settings.value.toyPrepared && prepared[gif.id] != null -> SyncSource.Prepared
         settings.value.toyMode == ToyMode.Motion -> SyncSource.Motion
         gif.hasAudio -> SyncSource.Sound
         else -> SyncSource.MotionNoSound
@@ -198,7 +209,7 @@ class ToySync(
         val gif = current
         val source = gif?.let(::sourceFor)
         val key = gif?.let { key(it) }
-        val motion = source != null && source != SyncSource.Sound
+        val motion = source == SyncSource.Motion || source == SyncSource.MotionNoSound
         val toyList = toys.status.value.toys
         val shown = toyList.firstOrNull { it.state == "connected" } ?: toyList.firstOrNull()
         _ui.value = ToySyncUi(
@@ -209,7 +220,11 @@ class ToySync(
             source = source,
             reading = motion && reading[key]?.isActive == true,
             failed = motion && key in failed,
-            bpm = if (motion) timelines[key]?.bpm else null,
+            bpm = when {
+                source == SyncSource.Prepared -> gif?.let { prepared[it.id]?.bpm }
+                motion -> timelines[key]?.bpm
+                else -> null
+            },
             toyConnected = toys.status.value.connected,
             toyKey = shown?.modelKey,
             toyName = shown?.let { it.modelName.takeIf { name -> name != Lovense.UNKNOWN.name } ?: it.name },
