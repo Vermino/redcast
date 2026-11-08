@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redcast Trainer</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1b1d21; --line: #2c2f35; --text: #e8e9ec; --dim: #8b8f98;
+    --accent: #ff4d6d; --accent-dim: #ff4d6d55; --prepared: #6c7380; --ok: #4fc38a; --warn: #f2b84b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; }
+  header, .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .controls { border-bottom: 0; border-top: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; }
+  select, input[type=text], button { font: inherit; color: var(--text); background: #25282d; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--dim); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  label { display: flex; gap: 4px; align-items: center; color: var(--dim); }
+  .spacer { flex: 1; }
+  .dim { color: var(--dim); }
+  main { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 8px 12px; }
+  #stage { position: relative; flex: 1; min-width: 0; background: #000; border-radius: 8px; overflow: hidden; cursor: crosshair; user-select: none; touch-action: none; }
+  #stage.review { cursor: default; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+  #hline { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid #ffffff66; pointer-events: none; display: none; }
+  #big { position: absolute; top: 10px; right: 14px; font-size: 44px; font-weight: 700; text-shadow: 0 2px 6px #000; pointer-events: none; }
+  #mode { position: absolute; top: 12px; left: 14px; padding: 3px 9px; border-radius: 999px; background: #000a; font-weight: 600; pointer-events: none; }
+  #message { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; background: #000c; pointer-events: none; }
+  #meter { width: 56px; position: relative; background: var(--panel); border-radius: 8px; overflow: hidden; }
+  #meterFill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); }
+  #meterKey { position: absolute; left: 0; right: 0; height: 0; border-top: 2px dashed var(--warn); }
+  .tick { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid #ffffff22; }
+  .tick span { position: absolute; right: 4px; top: -8px; font-size: 10px; color: var(--dim); }
+  #timeline { display: block; width: calc(100% - 24px); height: 64px; margin: 0 12px 8px; background: var(--panel); border-radius: 8px; cursor: pointer; }
+  .legend { padding: 0 12px 10px; color: var(--dim); font-size: 12px; }
+  kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; color: var(--text); }
+  #status.saved { color: var(--ok); }
+  #status.unsaved { color: var(--warn); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Redcast Trainer</h1>
+  <select id="source" title="Where the clips come from">
+    <option value="prepared">Clips with prepared tracks</option>
+    <option value="trending">Trending</option>
+    <option value="tags">Tags…</option>
+    <option value="trained">My trained clips</option>
+  </select>
+  <input id="tags" type="text" placeholder="tags, comma separated" hidden>
+  <button id="load">Load</button>
+  <label><input id="hideTrained" type="checkbox" checked> Skip clips already trained (half or more)</label>
+  <span class="spacer"></span>
+  <span id="clipInfo" class="dim"></span>
+  <span id="queuePos" class="dim"></span>
+  <span id="total" class="dim"></span>
+</header>
+
+<main>
+  <div id="stage">
+    <video id="video" loop muted playsinline preload="auto"></video>
+    <div id="hline"></div>
+    <div id="mode">Training</div>
+    <div id="big">0</div>
+    <div id="message">Pick where the clips come from and press Load.</div>
+  </div>
+  <div id="meter" title="The level the toy would be at"><div id="meterFill"></div><div id="meterKey" title="Keyboard level (Space)"></div></div>
+</main>
+
+<canvas id="timeline" title="Click or drag to jump"></canvas>
+
+<div class="controls">
+  <button id="prev" title="Previous clip (Shift+N)">◀ Prev</button>
+  <button id="play" title="Pause or play (K)">Pause</button>
+  <button id="speed" title="Playback speed (S)">½×</button>
+  <button id="review" class="primary" title="Play your track back from the start (B)">Play back</button>
+  <button id="redo" title="Clear this clip's track (R)">Redo</button>
+  <button id="sound" title="Sound on or off (M)">Sound off</button>
+  <span class="spacer"></span>
+  <span id="covered" class="dim"></span>
+  <span id="status" class="dim"></span>
+  <button id="next" class="primary" title="Save and go to the next clip (N or Enter)">Next ▶</button>
+</div>
+<div class="legend">
+  <b>Mouse:</b> hold the button on the clip, higher is stronger; let go where it should be still.
+  <b>Keys:</b> hold <kbd>Space</kbd> for on at the keyboard level (dashed line), set it with <kbd>1</kbd>–<kbd>9</kbd> or the scroll wheel; holding a number is on at that level.
+  <kbd>←</kbd><kbd>→</kbd> 1 s back/on · <kbd>Home</kbd> restart · <kbd>K</kbd> pause · <kbd>S</kbd> speed · <kbd>B</kbd> play back / train · <kbd>R</kbd> redo · <kbd>M</kbd> sound · <kbd>N</kbd> next · <kbd>Shift</kbd>+<kbd>N</kbd> previous.
+  &nbsp; <span class="swatch" style="background:var(--prepared)"></span> motion reader's track &nbsp; <span class="swatch" style="background:var(--accent)"></span> yours
+</div>
+
+<script>
+"use strict";
+const STEP_MS = 50;
+const MIN_LEVEL = 0.05; // as on the phone: the bottom of the pad is barely on, not off
+const SPEEDS = [0.25, 0.5, 1];
+const SPEED_CHAR = { 0.25: "q", 0.5: "h", 1: "f" };
+const $ = (id) => document.getElementById(id);
+const video = $("video"), stage = $("stage"), canvas = $("timeline");
+
+const state = {
+  queue: [], index: -1, history: [],
+  clip: null, levels: [], speeds: [], lastTake: "",
+  mode: "train", trainSpeed: 0.5, reviewSpeed: 1,
+  mouseDown: false, mouseLevel: 0, keyLevel: 5 / 9, spaceHeld: false, digitHeld: null,
+  lastIndex: null, dirty: false, saving: false, scrubbing: false, ready: false, total: 0,
+};
+
+// ---------- the level ----------
+
+function inputLevel() {
+  if (state.mouseDown) return state.mouseLevel;
+  if (state.digitHeld != null) return state.digitHeld / 9;
+  if (state.spaceHeld) return state.keyLevel;
+  return 0;
+}
+
+function trackLevelAt(ms) {
+  const c = state.levels[Math.floor(ms / STEP_MS)];
+  return c && c !== "." ? Number(c) / 9 : 0;
+}
+
+function currentLevel() {
+  return state.mode === "review" ? trackLevelAt(video.currentTime * 1000) : inputLevel();
+}
+
+function charFor(level) {
+  if (!Number.isFinite(level)) level = 0;
+  return String(Math.min(9, Math.max(0, Math.floor(Math.min(1, Math.max(0, level)) * 9))));
+}
+
+function record() {
+  if (state.mode !== "train" || !state.ready || video.paused || video.seeking || state.scrubbing) {
+    state.lastIndex = null;
+    return;
+  }
+  const index = Math.floor(video.currentTime * 1000 / STEP_MS);
+  if (index < 0 || index >= state.levels.length) return;
+  const c = charFor(inputLevel());
+  const s = SPEED_CHAR[state.trainSpeed];
+  // Fill steps a slow frame skipped over, but not across a jump or the loop back to the start.
+  const from = state.lastIndex != null && index > state.lastIndex && index - state.lastIndex <= 6 ? state.lastIndex + 1 : index;
+  for (let i = from; i <= index; i++) {
+    if (state.levels[i] !== c || state.speeds[i] !== s) {
+      state.levels[i] = c;
+      state.speeds[i] = s;
+      state.dirty = true;
+    }
+  }
+  state.lastIndex = index;
+}
+
+// A timer, not animation frames: those stop whenever the window isn't painting, and a step is 50 ms.
+setInterval(() => { record(); draw(); }, 16);
+
+// ---------- drawing ----------
+
+function draw() {
+  const level = currentLevel();
+  $("meterFill").style.height = (level * 100) + "%";
+  $("meterKey").style.bottom = (state.keyLevel * 100) + "%";
+  $("big").textContent = Math.round(level * 10);
+  drawTimeline();
+}
+
+function drawTimeline() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const steps = state.levels.length;
+  if (!steps) return;
+  const pad = 4, ih = h - pad * 2;
+  const x = (i) => (i / steps) * w;
+  const prepared = state.clip && state.clip.prepared;
+  if (prepared) {
+    g.fillStyle = getCss("--prepared");
+    g.globalAlpha = 0.55;
+    g.beginPath();
+    g.moveTo(0, h - pad);
+    for (let i = 0; i < prepared.length && i < steps; i++) g.lineTo(x(i), h - pad - (prepared[i] / 100) * ih);
+    g.lineTo(x(Math.min(prepared.length, steps)), h - pad);
+    g.closePath();
+    g.fill();
+    g.globalAlpha = 1;
+  }
+  g.strokeStyle = getCss("--accent");
+  g.lineWidth = 2;
+  g.beginPath();
+  let drawing = false;
+  for (let i = 0; i < steps; i++) {
+    const c = state.levels[i];
+    if (c === ".") { drawing = false; continue; }
+    const y = h - pad - (Number(c) / 9) * ih;
+    if (drawing) g.lineTo(x(i), y); else g.moveTo(x(i), y);
+    g.lineTo(x(i + 1), y);
+    drawing = true;
+  }
+  g.stroke();
+  if (video.duration) {
+    const px = (video.currentTime / video.duration) * w;
+    g.fillStyle = "#fff";
+    g.fillRect(px - 1, 0, 2, h);
+  }
+}
+
+const cssCache = {};
+function getCss(name) {
+  return cssCache[name] || (cssCache[name] = getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+}
+
+function updateLabels() {
+  const done = state.levels.filter((c) => c !== ".").length;
+  $("covered").textContent = state.levels.length ? `${Math.round((done / state.levels.length) * 100)}% pressed out` : "";
+  const speed = state.mode === "review" ? state.reviewSpeed : state.trainSpeed;
+  $("speed").textContent = speedLabel(speed);
+  $("mode").textContent = state.mode === "review" ? `Playing back ${speedLabel(speed)}` : `Training ${speedLabel(speed)}`;
+  $("review").textContent = state.mode === "review" ? "Train more" : "Play back";
+  $("review").disabled = state.mode === "train" && done === 0;
+  stage.classList.toggle("review", state.mode === "review");
+  $("play").textContent = video.paused ? "Play" : "Pause";
+  $("sound").textContent = video.muted ? "Sound off" : "Sound on";
+  $("prev").disabled = state.history.length === 0;
+  $("queuePos").textContent = state.queue.length ? `${state.index + 1} / ${state.queue.length}` : "";
+  $("total").textContent = `${state.total} trained`;
+  const status = $("status");
+  status.textContent = state.saving ? "Saving…" : state.dirty ? "Not saved yet" : done ? "Saved" : "";
+  status.className = state.dirty ? "unsaved" : "saved";
+}
+
+function speedLabel(s) {
+  return s === 0.25 ? "¼×" : s === 0.5 ? "½×" : "1×";
+}
+
+function showMessage(text) {
+  const m = $("message");
+  m.textContent = text || "";
+  m.style.display = text ? "flex" : "none";
+}
+
+// ---------- saving ----------
+
+async function save(take) {
+  if (!state.clip) return;
+  const levels = state.levels.join("");
+  const takeNow = take && levels !== state.lastTake && /[0-9]/.test(levels);
+  if (!state.dirty && !takeNow) return;
+  state.saving = true;
+  state.dirty = false;
+  updateLabels();
+  try {
+    const response = await fetch("/api/track", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: state.clip.id, creator: state.clip.creator, levels, speeds: state.speeds.join(""), take: takeNow }),
+    });
+    if (!response.ok) throw new Error(response.statusText);
+    const body = await response.json();
+    state.total = body.count;
+    if (takeNow) state.lastTake = levels;
+  } catch (error) {
+    state.dirty = true;
+    showMessage(`Couldn't save: ${error.message}. Is trainer.py still running?`);
+  } finally {
+    state.saving = false;
+    updateLabels();
+  }
+}
+
+setInterval(() => { if (state.dirty && !state.saving) save(false); }, 3000);
+setInterval(updateLabels, 500);
+window.addEventListener("beforeunload", (e) => { if (state.dirty) { save(true); e.preventDefault(); } });
+
+// ---------- clips ----------
+
+async function loadQueue() {
+  const source = $("source").value;
+  const params = new URLSearchParams({ source });
+  if (source === "tags") params.set("tags", $("tags").value);
+  showMessage("Finding clips…");
+  try {
+    const response = await fetch("/api/queue?" + params);
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || response.statusText);
+    state.total = body.count;
+    let clips = body.clips;
+    // A clip only glanced at isn't done: skip the ones at least half pressed out, as the phone counts it.
+    if ($("hideTrained").checked && source !== "trained") clips = clips.filter((c) => covered(c.trained) < 0.5);
+    state.queue = clips;
+    state.history = [];
+    state.index = -1;
+    if (!clips.length) {
+      showMessage("No clips to train here" + ($("hideTrained").checked ? " that you haven't trained already." : "."));
+      updateLabels();
+      return;
+    }
+    await openClip(0);
+  } catch (error) {
+    showMessage(`Couldn't get clips: ${error.message}`);
+  }
+}
+
+async function openClip(index, fromHistory) {
+  if (state.clip) await save(true);
+  if (!fromHistory && state.index >= 0) state.history.push(state.index);
+  state.index = index;
+  const summary = state.queue[index];
+  state.ready = false;
+  state.lastIndex = null;
+  showMessage("Fetching clip…");
+  let clip = summary;
+  try {
+    const response = await fetch("/api/clip/" + summary.id);
+    if (response.ok) clip = await response.json();
+  } catch (_) { /* the queue's copy will do */ }
+  state.clip = clip;
+  const steps = Math.max(1, Math.floor((clip.duration || 1) * 1000 / STEP_MS));
+  state.levels = fit(clip.trained ? clip.trained.levels : "", steps);
+  state.speeds = fit(clip.trained ? clip.trained.speeds || "" : "", steps);
+  state.lastTake = state.levels.join("");
+  state.dirty = false;
+  state.mode = "train";
+  $("clipInfo").textContent = `${clip.creator || "?"} · ${Math.round(clip.duration)} s · ${clip.prepared ? "has a prepared track" : "no prepared track"}`;
+  video.src = "/video/" + clip.id;
+  video.playbackRate = state.trainSpeed;
+  video.play().catch(() => {});
+  const next = state.queue[index + 1];
+  if (next) fetch("/api/prefetch/" + next.id).catch(() => {});
+  updateLabels();
+}
+
+function covered(track) {
+  const levels = (track && track.levels) || "";
+  return levels.length ? levels.replace(/\./g, "").length / levels.length : 0;
+}
+
+function fit(text, steps) {
+  const chars = text.split("");
+  while (chars.length < steps) chars.push(".");
+  return chars;
+}
+
+video.addEventListener("loadedmetadata", () => {
+  // The file's own length is the truth; the track grows to it (and keeps anything recorded past it).
+  const steps = Math.max(1, Math.floor(video.duration * 1000 / STEP_MS));
+  if (steps > state.levels.length) {
+    state.levels = fit(state.levels.join(""), steps);
+    state.speeds = fit(state.speeds.join(""), steps);
+  }
+});
+video.addEventListener("playing", () => { state.ready = true; showMessage(""); updateLabels(); });
+video.addEventListener("pause", updateLabels);
+video.addEventListener("error", () => showMessage("This clip wouldn't play. Press N to skip it."));
+
+function nextClip() {
+  if (state.index + 1 < state.queue.length) openClip(state.index + 1);
+  else { save(true); showMessage("That's the end of this list. Load another to keep going."); video.pause(); }
+}
+
+function prevClip() {
+  if (state.history.length) openClip(state.history.pop(), true);
+}
+
+// ---------- modes ----------
+
+function setMode(mode) {
+  if (mode === state.mode) return;
+  state.mode = mode;
+  state.mouseDown = false;
+  $("hline").style.display = "none";
+  if (mode === "review") {
+    save(true);
+    video.currentTime = 0;
+    video.playbackRate = state.reviewSpeed;
+  } else {
+    video.playbackRate = state.trainSpeed;
+  }
+  video.play().catch(() => {});
+  updateLabels();
+}
+
+function cycleSpeed() {
+  const key = state.mode === "review" ? "reviewSpeed" : "trainSpeed";
+  state[key] = SPEEDS[(SPEEDS.indexOf(state[key]) + 1) % SPEEDS.length];
+  video.playbackRate = state[key];
+  updateLabels();
+}
+
+function redo() {
+  if (!state.clip || !confirm("Clear this clip's track and start it again?")) return;
+  save(true).then(() => {
+    state.levels = state.levels.map(() => ".");
+    state.speeds = state.speeds.map(() => ".");
+    state.dirty = true;
+    state.lastTake = "";
+    setMode("train");
+    video.currentTime = 0;
+    save(false);
+  });
+}
+
+function togglePlay() {
+  if (video.paused) video.play().catch(() => {}); else video.pause();
+}
+
+function seekBy(seconds) {
+  if (!video.duration) return;
+  video.currentTime = Math.min(video.duration - 0.05, Math.max(0, video.currentTime + seconds));
+}
+
+// ---------- input ----------
+
+function levelFromY(clientY) {
+  const r = stage.getBoundingClientRect();
+  if (r.height <= 0) return 0;
+  return Math.min(1, Math.max(MIN_LEVEL, 1 - (clientY - r.top) / r.height));
+}
+
+function showLine(clientY) {
+  const r = stage.getBoundingClientRect();
+  const line = $("hline");
+  line.style.top = Math.min(r.height, Math.max(0, clientY - r.top)) + "px";
+  line.style.display = "block";
+}
+
+stage.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || state.mode !== "train") return;
+  try { stage.setPointerCapture(e.pointerId); } catch (_) { /* keeps working without capture */ }
+  state.mouseDown = true;
+  state.mouseLevel = levelFromY(e.clientY);
+  showLine(e.clientY);
+  e.preventDefault();
+});
+stage.addEventListener("pointermove", (e) => {
+  if (!state.mouseDown) return;
+  state.mouseLevel = levelFromY(e.clientY);
+  showLine(e.clientY);
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  stage.addEventListener(type, () => { state.mouseDown = false; $("hline").style.display = "none"; });
+}
+stage.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("blur", () => { state.mouseDown = false; state.spaceHeld = false; state.digitHeld = null; });
+
+window.addEventListener("wheel", (e) => {
+  if (e.target.closest("header")) return;
+  e.preventDefault();
+  const step = Math.round(state.keyLevel * 9) + (e.deltaY < 0 ? 1 : -1);
+  state.keyLevel = Math.min(9, Math.max(1, step)) / 9;
+}, { passive: false });
+
+function scrubTo(clientX) {
+  if (!video.duration) return;
+  const r = canvas.getBoundingClientRect();
+  video.currentTime = Math.min(video.duration - 0.05, Math.max(0, ((clientX - r.left) / r.width) * video.duration));
+}
+canvas.addEventListener("pointerdown", (e) => {
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* as above */ }
+  state.scrubbing = true;
+  scrubTo(e.clientX);
+});
+canvas.addEventListener("pointermove", (e) => { if (state.scrubbing) scrubTo(e.clientX); });
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(type, () => { state.scrubbing = false; });
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") {
+    if (e.key === "Enter") loadQueue();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const key = e.key;
+  if (/^[0-9]$/.test(key)) {
+    const n = Number(key);
+    if (n > 0) state.keyLevel = n / 9;
+    state.digitHeld = n;
+  } else if (key === " ") {
+    state.spaceHeld = true;
+  } else if (e.repeat) {
+    // the rest are one-shot
+  } else if (key === "n" || key === "Enter") {
+    nextClip();
+  } else if (key === "N") {
+    prevClip();
+  } else if (key === "k" || key === "K" || key === "p") {
+    togglePlay();
+  } else if (key === "s" || key === "S") {
+    cycleSpeed();
+  } else if (key === "b" || key === "B") {
+    setMode(state.mode === "review" ? "train" : "review");
+  } else if (key === "Escape") {
+    setMode("train");
+  } else if (key === "r" || key === "R") {
+    redo();
+  } else if (key === "m" || key === "M") {
+    video.muted = !video.muted;
+    updateLabels();
+  } else if (key === "ArrowLeft") {
+    seekBy(-1);
+  } else if (key === "ArrowRight") {
+    seekBy(1);
+  } else if (key === "Home") {
+    video.currentTime = 0;
+  } else {
+    return;
+  }
+  e.preventDefault();
+});
+window.addEventListener("keyup", (e) => {
+  if (/^[0-9]$/.test(e.key) && state.digitHeld === Number(e.key)) state.digitHeld = null;
+  if (e.key === " ") state.spaceHeld = false;
+});
+
+// ---------- buttons ----------
+
+function button(id, action) {
+  $(id).addEventListener("click", (e) => { e.currentTarget.blur(); action(); });
+}
+button("load", loadQueue);
+button("prev", prevClip);
+button("next", nextClip);
+button("play", togglePlay);
+button("speed", cycleSpeed);
+button("review", () => setMode(state.mode === "review" ? "train" : "review"));
+button("redo", redo);
+button("sound", () => { video.muted = !video.muted; updateLabels(); });
+$("source").addEventListener("change", () => {
+  $("tags").hidden = $("source").value !== "tags";
+  if ($("source").value === "tags") $("tags").focus(); else $("source").blur();
+});
+
+for (let i = 1; i < 10; i++) {
+  const tick = document.createElement("div");
+  tick.className = "tick";
+  tick.style.bottom = (i * 10) + "%";
+  if (i % 5 === 0) tick.innerHTML = `<span>${i}</span>`;
+  $("meter").appendChild(tick);
+}
+
+updateLabels();
+loadQueue();
+</script>
+</body>
+</html>

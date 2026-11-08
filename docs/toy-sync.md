@@ -187,6 +187,19 @@ reading and the prepared tracks give. A sent track stays on the phone, so the
 toy keeps following it, and is only sent again (from Play back or Settings →
 Toys → Send toy feedback) once it changes.
 
+The same tracks can be pressed out on a computer, which is quicker for a lot
+of clips: `python tools/vibetracks/trainer.py` opens a page in the browser
+(only the Python standard library is needed). Hold the mouse button on the
+clip, higher for stronger, or hold Space or a number key; the scroll wheel
+sets the Space level. It starts with the clips that have prepared tracks, so
+the motion reader's track shows beside yours on the timeline, and can also
+take Trending or tags. Speed, scrubbing, Play back (the meter follows your
+track) and Redo work as on the phone. Tracks are saved as you go to
+`~/redcast-training/trained.json` in the phone's format, plus a `speeds`
+string saying how fast the clip was playing at each step; every finished take
+is also added to `takes.jsonl`, so a clip pressed out twice shows how far
+behind the clip the hand runs. There's no toy on the desktop yet.
+
 Short clips make the toy jump from one scene to the next. Two things help:
 
 - A clip change no longer drops the toy to still. The governor holds the last
