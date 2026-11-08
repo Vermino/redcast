@@ -588,6 +588,7 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
     val entries by feedback.entries.collectAsStateWithLifecycle()
     val trainedStore = RedcastApp.get(context).trained
     val trained by trainedStore.tracks.collectAsStateWithLifecycle()
+    val unsent = trained.values.filter { it.unsent }
     var confirmClear by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -595,30 +596,31 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
     val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     Toggle(
         "Dev overlay",
-        "Over the player: the clip's track and where you are in it, what it should feel like, and buttons to say how it felt.",
+        "Over the player: the clip's track and where you are in it, what it should feel like, notes, and train mode to press out how it should feel.",
         settings.toyDev,
     ) { on -> viewModel.updateSettings { it.copy(toyDev = on) } }
     val summary = buildList {
         if (entries.isNotEmpty()) add("${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips")
-        if (trained.isNotEmpty()) add("${trained.size} trained clips")
+        if (unsent.isNotEmpty()) add("${unsent.size} trained clips")
     }.joinToString(", ")
-    val nothing = entries.isEmpty() && trained.isEmpty()
+    val nothing = entries.isEmpty() && unsent.isEmpty()
     if (issues.available) {
         Row(
             if (sending) "Sending…" else "Send toy feedback to Forgejo",
-            if (nothing) "Nothing yet. Tap the reactions or train a clip in the dev overlay."
+            if (nothing) "Nothing new. Train a clip or add a note in the dev overlay."
             else "$summary. Files them as an issue on the Redcast repo, then clears them here.",
         ) {
             if (nothing || sending) return@Row
             sending = true
             val batch = entries
-            val trainedBatch = trained.values.filter { it.covered > 0f }
+            val trainedBatch = unsent
             scope.launch {
                 try {
                     val issue = issues.file(batch, version, trainedBatch)
                     // Only what was sent: notes taken while it was sending stay.
                     feedback.removeFirst(batch.size)
-                    trainedStore.remove(trainedBatch.map { it.gifId })
+                    // Tracks stay, so the toy keeps following them; they go again only once changed.
+                    trainedStore.markSent(trainedBatch)
                     Toast.makeText(context, "Filed as issue #${issue.number}", Toast.LENGTH_LONG).show()
                 } catch (e: IOException) {
                     Toast.makeText(context, e.message ?: "Couldn't file the issue", Toast.LENGTH_LONG).show()
@@ -640,14 +642,14 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
             .putExtra(Intent.EXTRA_TEXT, feedbackReport(entries, version))
         context.startActivity(Intent.createChooser(send, "Share toy feedback"))
     }
-    if (!nothing) {
+    if (entries.isNotEmpty() || trained.isNotEmpty()) {
         Row("Clear toy feedback", "Notes and trained clips, once they're shared") { confirmClear = true }
     }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear $summary?") },
-            text = { Text("They're only on this phone, so share them first.") },
+            title = { Text("Clear toy feedback?") },
+            text = { Text("Notes and all ${trained.size} trained clips go, and the toy stops following your tracks. Send them first.") },
             confirmButton = {
                 TextButton(onClick = {
                     feedback.clear()

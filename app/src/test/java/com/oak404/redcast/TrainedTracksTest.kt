@@ -4,6 +4,7 @@ import com.oak404.redcast.sync.TrainedTrack
 import com.oak404.redcast.sync.trainedMarkdown
 import com.oak404.redcast.ui.trainLevel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,6 +48,15 @@ class TrainedTracksTest {
         assertEquals(0.05f, trainLevel(1000f, 1000f), 0f)
         assertEquals(0.05f, trainLevel(1200f, 1000f), 0f)
         assertEquals(1f, trainLevel(-50f, 1000f), 0f)
+    }
+
+    @Test
+    fun aSentTrackGoesAgainOnlyOnceItChanges() {
+        val sent = TrainedTrack("a", "", "9.", sent = "9.")
+        assertFalse(sent.unsent)
+        assertTrue(sent.copy(levels = "99").unsent)
+        // Nothing pressed out yet is nothing to send.
+        assertFalse(TrainedTrack("a", "", "..").unsent)
     }
 
     @Test

@@ -160,21 +160,32 @@ player to collect which tracks feel right.
 
 ## Train mode and clip length (dev builds)
 
-Train mode is the precise way to say what a clip should feel like. Press
-**Train** on the dev strip: the clip loops, swiping and tap-to-pause are off,
-and the toy follows your finger. Hold anywhere on the clip while it should
-vibrate and let go where it should be still. Slide up and down for the
-strength, like a fader: the finger's height on the clip is the level (top is
-full, the bottom barely on), shown on the bar down the right edge. **Speed**
-plays the clip at 1/2x (where training starts), 1/4x or 1x to time it; the
-track is recorded against the clip's own position, so it plays back in time.
+Train mode is how a tester says what a clip should feel like. Press **Train**
+on the dev strip: the clip loops at half speed, swiping, sorting and pausing
+are off, the clip's buttons and details hide, and the toy follows your finger.
+The whole clip between the strip and the toy button is one touchpad
+(`TrainPad`), so a touch can't land on anything under it. Hold anywhere while
+it should vibrate and let go where it should be still. The finger's height is
+the level, like a fader: the top is full, the bottom barely on. The bar down
+the right edge and the number beside it show the level, and the phone ticks
+lightly at each tenth. A second finger takes over from the first. **Speed**
+cycles 1/4x, 1/2x and 1x. The track is recorded against the clip's own
+position, so it plays back in time at any speed, and the strip shows it
+filling in as you go. **Redo** clears the clip's track.
+
+**Play back** starts the clip over at full speed with the toy following your
+track, however little is pressed out, to check it before sending. **Train
+more** goes back to the pad. **Send** files the track as an issue right away.
 
 Every 50 ms tick while the clip plays is recorded into a trained track
 (`sync/TrainedTracks.kt`): one character per step, `0`-`9`, or `.` where
-nothing was recorded. A track kept at least half pressed out is what the toy
-follows for that clip from then on, ahead of prepared tracks. Send toy
-feedback puts each trained track in the issue as a fenced ` ```trained <id>`
-block, for `tools/vibetracks` to learn from, and clears it from the phone.
+nothing was recorded. A track at least half pressed out is what the toy follows
+for that clip from then on, ahead of prepared tracks. Tracks go in the issue as
+fenced ` ```trained <id>` blocks, for `tools/vibetracks` to learn from: each is
+a hand-labelled level for every 50 ms of a clip, to compare with what motion
+reading and the prepared tracks give. A sent track stays on the phone, so the
+toy keeps following it, and is only sent again (from Play back or Settings →
+Toys → Send toy feedback) once it changes.
 
 Short clips make the toy jump from one scene to the next. Two things help:
 

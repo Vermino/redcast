@@ -34,7 +34,7 @@ class FeedbackIssues(
         val clips = entries.map { it.gifId }.distinct().size
         val title = buildList {
             if (entries.isNotEmpty()) add("${entries.size} notes on $clips clips")
-            if (trained.isNotEmpty()) add("${trained.size} trained clips")
+            if (trained.isNotEmpty()) add(if (trained.size == 1) "trained clip" else "${trained.size} trained clips")
         }.joinToString(", ")
         val body = JSONObject()
             .put("title", "Toy feedback: $title ($version)")

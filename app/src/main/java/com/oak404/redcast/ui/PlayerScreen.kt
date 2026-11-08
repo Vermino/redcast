@@ -87,6 +87,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
+import java.io.IOException
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -133,12 +135,19 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val tap = remember { AudioTap() }
     val player = remember { app.createPlayer(tap) }
     val toySync = remember { ToySync(viewModel.toys, app.motion, app.prepared, viewModel.library.settings, scope, app.trained) }
-    // Train mode (dev builds): the toy follows the finger, and what it does is recorded for the clip.
-    var training by remember { mutableStateOf(false) }
-    var fingerLevel by remember { mutableFloatStateOf(0f) }
-    var fingerDown by remember { mutableStateOf(false) }
+    // Train mode (dev builds): the toy follows the finger, and what it does is recorded for the
+    // clip; then played back, the toy follows what was recorded, to check it before it's sent.
+    var trainMode by remember { mutableStateOf(TrainMode.Off) }
+    val training = trainMode == TrainMode.Training
+    val trainLocked = trainMode != TrainMode.Off
+    val press = remember { PressLevel() }
     // Slowed down to time it; the track is recorded against the clip's own position either way.
     var trainSpeed by remember { mutableFloatStateOf(0.5f) }
+    var reviewSpeed by remember { mutableFloatStateOf(1f) }
+    var sendingTrack by remember { mutableStateOf(false) }
+    var stripHeight by remember { mutableIntStateOf(0) }
+    var toyButtonHeight by remember { mutableIntStateOf(0) }
+    val appVersion = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     val toyUi by toySync.ui.collectAsStateWithLifecycle()
     val toyFeedback by app.toyFeedback.entries.collectAsStateWithLifecycle()
     val currentGifs by rememberUpdatedState(gifs)
@@ -242,10 +251,10 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         player.playWhenReady = !casting && !userPaused && !viewModel.sleeping &&
             lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     }
-    LaunchedEffect(autoscroll, exhausted, training) {
+    LaunchedEffect(autoscroll, exhausted, trainLocked) {
         player.repeatMode = when {
             // Training goes round the same clip until it's done.
-            !autoscroll || training -> Player.REPEAT_MODE_ONE
+            !autoscroll || trainLocked -> Player.REPEAT_MODE_ONE
             exhausted -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
         }
@@ -259,35 +268,45 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val toyMode = settings.toyMode
     val castingNow by rememberUpdatedState(casting)
     val castGif by rememberUpdatedState(nowPlaying?.gifId?.let { id -> gifs.firstOrNull { it.id == id } })
-    val trainingNow by rememberUpdatedState(training)
-    val fingerNow by rememberUpdatedState(fingerLevel)
+    val trainNow by rememberUpdatedState(trainMode)
     LaunchedEffect(toyMode) {
         if (toyMode == ToyMode.Off) return@LaunchedEffect
         while (true) {
             val gif = if (castingNow) castGif else currentGifs.getOrNull(player.currentMediaItemIndex)
             val playing = if (castingNow) cast.isPlaying() else player.isPlaying
             val position = if (castingNow) cast.positionMs() else player.currentPosition
-            toySync.manual = if (trainingNow) fingerNow else null
+            val trainingNow = trainNow == TrainMode.Training
+            val level = press.value
+            toySync.manual = if (trainingNow) level else null
+            toySync.review = trainNow == TrainMode.Review
             toySync.tick(gif, playing, position, tap)
             // Not pressing counts too: that's where it should be still.
             if (trainingNow && playing && gif != null) {
                 val length = maxOf((gif.durationSec * 1000).toLong(), position + ToySync.TICK_MS)
-                app.trained.record(gif.id, gif.userName.orEmpty(), position, fingerNow, length)
+                app.trained.record(gif.id, gif.userName.orEmpty(), position, level, length)
             }
             delay(ToySync.TICK_MS)
         }
     }
     // Saved as each clip is left and when training ends; only kept in memory in between.
-    LaunchedEffect(training, pager.settledPage) { app.trained.save() }
-    LaunchedEffect(training, trainSpeed) { player.setPlaybackSpeed(if (training) trainSpeed else 1f) }
-    LaunchedEffect(training) {
-        if (training) {
+    LaunchedEffect(trainMode, pager.settledPage) { app.trained.save() }
+    LaunchedEffect(trainMode, trainSpeed, reviewSpeed) {
+        player.setPlaybackSpeed(
+            when (trainMode) {
+                TrainMode.Training -> trainSpeed
+                TrainMode.Review -> reviewSpeed
+                TrainMode.Off -> 1f
+            },
+        )
+    }
+    LaunchedEffect(trainMode) {
+        if (trainMode != TrainMode.Training) press.value = 0f
+        if (trainMode != TrainMode.Off) {
             userPaused = false
             toySync.start()
-        } else {
-            fingerLevel = 0f
-            fingerDown = false
         }
+        // Playback starts the clip over, to feel the whole track through.
+        if (trainMode == TrainMode.Review && !casting) player.seekTo(0L)
     }
     var lastCasting by remember { mutableStateOf(casting) }
     LaunchedEffect(casting, lifecycleState) {
@@ -337,7 +356,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
             state = pager,
             beyondViewportPageCount = 1,
             key = { gifs[it].id },
-            userScrollEnabled = !training,
+            userScrollEnabled = !trainLocked,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val gif = gifs[page]
@@ -350,7 +369,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 onDoubleTap = {
                     if (signedIn && gif.id !in likedIds) viewModel.toggleLike(gif, feed, page)
                 },
-                swipeEnabled = swipeEnabled && !training,
+                swipeEnabled = swipeEnabled && !trainLocked,
                 // Keeping stays on the clip; passing moves on.
                 onKeep = {
                     judge(gif, false) { viewModel.keep(it, feed, page) }
@@ -358,7 +377,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 },
                 onPass = { judge(gif, true, viewModel::pass) },
                 onHold = { at ->
-                    if (training) return@GifPage
+                    if (trainLocked) return@GifPage
                     sorting = gif
                     finger = at
                 },
@@ -408,18 +427,17 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     }
                 }
                 val devStrip = toyMode != ToyMode.Off && settings.toyDev && viewModel.devUpdates && current != null
-                LaunchedEffect(devStrip) { if (!devStrip) training = false }
+                LaunchedEffect(devStrip) { if (!devStrip) trainMode = TrainMode.Off }
                 if (training) {
-                    // Over the clip but under the controls: everything else on the clip waits.
+                    // Between the dev strip and the toy button, measured, so the whole pad is the
+                    // fader and every touch in it lands on it rather than on the clip under it.
+                    val density = LocalDensity.current
                     TrainPad(
-                        level = fingerLevel,
-                        pressed = fingerDown,
-                        onLevel = { level, down ->
-                            fingerLevel = level
-                            fingerDown = down
-                        },
-                        // Between the dev strip and the controls along the bottom, so the fader clears both.
-                        modifier = Modifier.fillMaxSize().padding(top = 120.dp, bottom = 190.dp),
+                        onLevel = { press.value = it },
+                        modifier = Modifier.fillMaxSize().padding(
+                            top = with(density) { stripHeight.toDp() } + 8.dp,
+                            bottom = with(density) { toyButtonHeight.toDp() } + 16.dp,
+                        ),
                     )
                 }
                 // The dev strip sits where the hint would; testers have seen the hint before.
@@ -435,7 +453,10 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 }
                 if (toyMode != ToyMode.Off) {
                     val hasPartner = settings.toyPrefs.values.any { it.enabled && it.owner == ToyOwner.Partner }
-                    Column(Modifier.align(Alignment.BottomStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        Modifier.align(Alignment.BottomStart).padding(8.dp).onSizeChanged { toyButtonHeight = it.height },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (hasPartner && toyUi.run == ToyRun.Running) {
                             val partnerStopped by viewModel.toys.partnerStopped.collectAsStateWithLifecycle()
                             PartnerControl(partnerStopped, toySync::togglePartner)
@@ -468,11 +489,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                                 ),
                             )
                         }
-                        Column(
-                            Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
                         ToyDevPanel(
+                            gifId = current.id,
                             creator = current.userName,
                             ui = toyUi,
                             live = if (onScreen) live else ToyLive(current.id),
@@ -484,13 +502,35 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             onFeedback = addFeedback,
                             onUndo = app.toyFeedback::undo,
                             onSeek = { ms -> if (casting) cast.seekTo(ms) else player.seekTo(ms) },
-                            training = training,
-                            onTrain = { training = !training },
-                            trainSpeed = trainSpeed,
-                            onSpeed = { trainSpeed = TRAIN_SPEEDS[(TRAIN_SPEEDS.indexOf(trainSpeed) + 1) % TRAIN_SPEEDS.size] },
+                            trained = app.trained.tracks,
+                            mode = trainMode,
+                            onMode = { trainMode = it },
+                            speed = if (trainMode == TrainMode.Review) reviewSpeed else trainSpeed,
+                            onSpeed = {
+                                if (trainMode == TrainMode.Review) reviewSpeed = nextSpeed(reviewSpeed) else trainSpeed = nextSpeed(trainSpeed)
+                            },
+                            onRedo = { app.trained.remove(listOf(current.id)) },
+                            sending = sendingTrack,
+                            onSend = { track ->
+                                sendingTrack = true
+                                scope.launch {
+                                    try {
+                                        app.trained.save()
+                                        val issue = app.feedbackIssues.file(emptyList(), appVersion, listOf(track))
+                                        app.trained.markSent(listOf(track))
+                                        Toast.makeText(context, "Sent as issue #${issue.number}", Toast.LENGTH_LONG).show()
+                                    } catch (e: IOException) {
+                                        Toast.makeText(context, e.message ?: "Couldn't send it", Toast.LENGTH_LONG).show()
+                                    } finally {
+                                        sendingTrack = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 8.dp)
+                                .onSizeChanged { stripHeight = it.height },
                         )
-                            if (!training) ReactionRail(onReact = { addFeedback(it, "") })
-                        }
                     }
                 }
                 if (paused) {
@@ -501,7 +541,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                         modifier = Modifier.align(Alignment.Center).size(72.dp),
                     )
                 }
-                Column(
+                // Train mode keeps the clip clear to watch; its buttons wait.
+                if (!trainLocked) Column(
                     Modifier.align(Alignment.BottomEnd).padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -534,7 +575,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     }
                 }
             }
-            if (current != null) {
+            if (current != null && !trainLocked) {
                 ClipDetails(viewModel, current)
             }
             if (!casting) PlaybackProgress(player)

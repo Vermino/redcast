@@ -10,9 +10,18 @@ import org.json.JSONObject
  * A clip's toy track as the viewer pressed it out in train mode: one level 0-9 per
  * [MotionTimeline.STEP_MS], or '.' where nothing was recorded yet.
  */
-data class TrainedTrack(val gifId: String, val creator: String, val levels: String) {
+data class TrainedTrack(
+    val gifId: String,
+    val creator: String,
+    val levels: String,
+    /** The levels as they were last sent, so a sent track isn't sent again until it changes. */
+    val sent: String = "",
+) {
     /** How much of the clip has been pressed out, 0-1. */
     val covered: Float get() = if (levels.isEmpty()) 0f else levels.count { it != '.' }.toFloat() / levels.length
+
+    /** Something pressed out that hasn't been sent as it is now. */
+    val unsent: Boolean get() = covered > 0f && levels != sent
 
     /** As a timeline the toy can follow; unrecorded steps are still. */
     fun timeline(): MotionTimeline = MotionTimeline(
@@ -33,7 +42,7 @@ data class TrainedTrack(val gifId: String, val creator: String, val levels: Stri
     }
 }
 
-/** Trained tracks kept on the phone until they're sent with the toy feedback. */
+/** Trained tracks kept on the phone: the toy follows them, and they're sent with the toy feedback. */
 class TrainedTracks(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences("trained_tracks", Context.MODE_PRIVATE)
@@ -47,13 +56,26 @@ class TrainedTracks(context: Context) {
     fun record(gifId: String, creator: String, positionMs: Long, level: Float, lengthMs: Long) {
         val before = _tracks.value[gifId]
         val levels = TrainedTrack.record(before?.levels.orEmpty(), positionMs, level, lengthMs)
-        if (levels != before?.levels) _tracks.value = _tracks.value + (gifId to TrainedTrack(gifId, creator, levels))
+        if (levels != before?.levels) {
+            _tracks.value = _tracks.value + (gifId to TrainedTrack(gifId, creator, levels, before?.sent.orEmpty()))
+        }
     }
 
     fun save() {
         val all = JSONObject()
-        _tracks.value.values.forEach { all.put(it.gifId, JSONObject().put("creator", it.creator).put("levels", it.levels)) }
+        _tracks.value.values.forEach {
+            all.put(it.gifId, JSONObject().put("creator", it.creator).put("levels", it.levels).put("sent", it.sent))
+        }
         prefs.edit().putString(KEY, all.toString()).apply()
+    }
+
+    /**
+     * These tracks were sent as they are now. They stay on the phone, so the toy keeps following
+     * them, but aren't sent again until they change.
+     */
+    fun markSent(sent: Collection<TrainedTrack>) {
+        _tracks.value = _tracks.value + sent.mapNotNull { track -> _tracks.value[track.gifId]?.let { it.gifId to it.copy(sent = track.levels) } }
+        save()
     }
 
     fun remove(gifIds: Collection<String>) {
@@ -70,7 +92,7 @@ class TrainedTracks(context: Context) {
         val all = JSONObject(prefs.getString(KEY, "{}") ?: "{}")
         all.keys().asSequence().associateWith { id ->
             val one = all.getJSONObject(id)
-            TrainedTrack(id, one.optString("creator"), one.optString("levels"))
+            TrainedTrack(id, one.optString("creator"), one.optString("levels"), one.optString("sent"))
         }
     }.getOrDefault(emptyMap())
 

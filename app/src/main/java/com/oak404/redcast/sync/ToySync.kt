@@ -180,6 +180,9 @@ class ToySync(
      */
     var manual: Float? = null
 
+    /** Train mode's playback: the toy follows the viewer's track for the clip, however little is pressed out. */
+    var review = false
+
     fun prepare(gifs: List<Gif>, urlOf: (Gif) -> String) {
         val wanted = if (settings.value.toyMode == ToyMode.Off) {
             emptyList()
@@ -238,6 +241,7 @@ class ToySync(
 
     private fun sourceFor(gif: Gif): SyncSource = when {
         manual != null -> SyncSource.Finger
+        review && trained?.get(gif.id) != null -> SyncSource.Trained
         (trained?.get(gif.id)?.covered ?: 0f) >= TRAINED_ENOUGH -> SyncSource.Trained
         settings.value.toyPrepared && prepared[gif.id] != null -> SyncSource.Prepared
         settings.value.toyMode == ToyMode.Motion || remote -> SyncSource.Motion
