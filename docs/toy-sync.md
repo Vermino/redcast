@@ -163,10 +163,11 @@ player to collect which tracks feel right.
 Train mode is the precise way to say what a clip should feel like. Press
 **Train** on the dev strip: the clip loops, swiping and tap-to-pause are off,
 and the toy follows your finger. Hold anywhere on the clip while it should
-vibrate and let go where it should be still. How hard you press sets the
-strength on screens that report pressure (`PressureRange` only trusts it once
-a screen has shown it varies; many report a fixed value). Sliding up from
-where you pressed makes it stronger and down weaker, on any phone.
+vibrate and let go where it should be still. Slide up and down for the
+strength, like a fader: the finger's height on the clip is the level (top is
+full, the bottom barely on), shown on the bar down the right edge. **Speed**
+plays the clip at 1/2x (where training starts), 1/4x or 1x to time it; the
+track is recorded against the clip's own position, so it plays back in time.
 
 Every 50 ms tick while the clip plays is recorded into a trained track
 (`sync/TrainedTracks.kt`): one character per step, `0`-`9`, or `.` where

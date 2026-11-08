@@ -137,6 +137,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     var training by remember { mutableStateOf(false) }
     var fingerLevel by remember { mutableFloatStateOf(0f) }
     var fingerDown by remember { mutableStateOf(false) }
+    // Slowed down to time it; the track is recorded against the clip's own position either way.
+    var trainSpeed by remember { mutableFloatStateOf(0.5f) }
     val toyUi by toySync.ui.collectAsStateWithLifecycle()
     val toyFeedback by app.toyFeedback.entries.collectAsStateWithLifecycle()
     val currentGifs by rememberUpdatedState(gifs)
@@ -277,6 +279,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     }
     // Saved as each clip is left and when training ends; only kept in memory in between.
     LaunchedEffect(training, pager.settledPage) { app.trained.save() }
+    LaunchedEffect(training, trainSpeed) { player.setPlaybackSpeed(if (training) trainSpeed else 1f) }
     LaunchedEffect(training) {
         if (training) {
             userPaused = false
@@ -347,7 +350,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 onDoubleTap = {
                     if (signedIn && gif.id !in likedIds) viewModel.toggleLike(gif, feed, page)
                 },
-                swipeEnabled = swipeEnabled,
+                swipeEnabled = swipeEnabled && !training,
                 // Keeping stays on the clip; passing moves on.
                 onKeep = {
                     judge(gif, false) { viewModel.keep(it, feed, page) }
@@ -355,6 +358,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 },
                 onPass = { judge(gif, true, viewModel::pass) },
                 onHold = { at ->
+                    if (training) return@GifPage
                     sorting = gif
                     finger = at
                 },
@@ -414,7 +418,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             fingerLevel = level
                             fingerDown = down
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        // Between the dev strip and the controls along the bottom, so the fader clears both.
+                        modifier = Modifier.fillMaxSize().padding(top = 120.dp, bottom = 190.dp),
                     )
                 }
                 // The dev strip sits where the hint would; testers have seen the hint before.
@@ -481,6 +486,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             onSeek = { ms -> if (casting) cast.seekTo(ms) else player.seekTo(ms) },
                             training = training,
                             onTrain = { training = !training },
+                            trainSpeed = trainSpeed,
+                            onSpeed = { trainSpeed = TRAIN_SPEEDS[(TRAIN_SPEEDS.indexOf(trainSpeed) + 1) % TRAIN_SPEEDS.size] },
                         )
                             if (!training) ReactionRail(onReact = { addFeedback(it, "") })
                         }

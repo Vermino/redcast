@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -48,7 +49,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -108,6 +108,8 @@ fun ToyDevPanel(
     onSeek: (Long) -> Unit,
     training: Boolean,
     onTrain: () -> Unit,
+    trainSpeed: Float,
+    onSpeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -165,6 +167,7 @@ fun ToyDevPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LabelButton(if (training) "Done training" else "Train", highlight = training, onClick = onTrain)
+                if (training) LabelButton("Speed ${speedLabel(trainSpeed)}", onClick = onSpeed)
                 LabelButton("Note") { writing = true }
                 if (saved > 0) LabelButton("Undo") { onUndo() }
             }
@@ -185,7 +188,7 @@ fun ToyDevPanel(
                 }
                 if (perToy.isNotEmpty()) Line("Toys", perToy)
                 Line("Clip", listOfNotNull(creator, "tap or drag the strip to scrub").joinToString(" · "))
-                Line("Train", "Press Train, then hold anywhere on the clip while it should vibrate; press harder or slide up for stronger. Your track goes with the feedback, and the toy follows it next time.")
+                Line("Train", "Press Train, then hold anywhere on the clip while it should vibrate; slide up for stronger and down for lighter, slowed down if you like. Your track goes with the feedback, and the toy follows it next time.")
                 Text(
                     "Send them from Settings → Toys",
                     color = Dim,
@@ -296,52 +299,48 @@ private fun LabelButton(label: String, highlight: Boolean = false, onClick: () -
 }
 
 /**
- * Train mode, over the clip: hold anywhere while it should vibrate. How hard you press sets the
- * strength on screens that report pressure; sliding up from where you pressed makes it stronger
- * and down weaker on any phone. [onLevel] gets 0-1 while pressed, and 0 once let go.
+ * Train mode, over the clip: hold anywhere while it should vibrate and slide up and down for
+ * how strong, like a fader: the top of the clip is full strength, the bottom barely on, and
+ * letting go is still. [onLevel] gets 0-1 while pressed, and 0 once let go.
  */
 @Composable
 fun TrainPad(level: Float, pressed: Boolean, onLevel: (level: Float, pressed: Boolean) -> Unit, modifier: Modifier = Modifier) {
-    val pressure = remember { PressureRange() }
     Box(
         modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
-                val startY = down.position.y
-                fun levelOf(change: PointerInputChange): Float =
-                    trainLevel(pressure.place(change.pressure), (startY - change.position.y) / (size.height * 0.35f))
-                onLevel(levelOf(down), true)
+                onLevel(trainLevel(down.position.y, size.height.toFloat()), true)
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                     change.consume()
                     if (!change.pressed) break
-                    onLevel(levelOf(change), true)
+                    onLevel(trainLevel(change.position.y, size.height.toFloat()), true)
                 }
                 onLevel(0f, false)
             }
         },
     ) {
-        // A meter down the right edge.
+        // The fader down the right edge, full height, so the finger's height reads straight off it.
         Box(
             Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
+                .padding(end = 12.dp, top = 8.dp, bottom = 8.dp)
                 .width(14.dp)
-                .height(METER)
+                .fillMaxHeight()
                 .background(Color(0x44FFFFFF), RoundedCornerShape(7.dp)),
         ) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .width(14.dp)
-                    .height(METER * level.coerceIn(0f, 1f))
+                    .fillMaxHeight(level.coerceIn(0f, 1f))
                     .background(Live, RoundedCornerShape(7.dp)),
             )
         }
         if (!pressed) {
             Text(
-                "Hold while it should vibrate\nPress harder or slide up for stronger",
+                "Hold while it should vibrate\nSlide up for stronger, down for lighter",
                 color = Color.White,
                 style = MaterialTheme.typography.titleSmall,
                 textAlign = TextAlign.Center,
@@ -354,31 +353,20 @@ fun TrainPad(level: Float, pressed: Boolean, onLevel: (level: Float, pressed: Bo
     }
 }
 
-private val METER = 220.dp
+/** The level for a finger [y] px down a pad [height] px tall: full at the top, barely on at the bottom. */
+fun trainLevel(y: Float, height: Float): Float =
+    if (height <= 0f) 0f else (1f - y / height).coerceIn(MIN_TRAIN_LEVEL, 1f)
 
-/**
- * The range of pressures this screen has reported, so a press can be placed in it. Many screens
- * report a fixed pressure; until it has really varied, every press counts as middling.
- */
-class PressureRange {
-    private var low = Float.MAX_VALUE
-    private var high = -Float.MAX_VALUE
+private const val MIN_TRAIN_LEVEL = 0.05f
 
-    /** Where [pressure] sits, 0-1, or 0.5 while the screen hasn't shown it can tell. */
-    fun place(pressure: Float): Float {
-        low = minOf(low, pressure)
-        high = maxOf(high, pressure)
-        val spread = high - low
-        return if (spread < MIN_SPREAD) 0.5f else ((pressure - low) / spread).coerceIn(0f, 1f)
-    }
+/** Training speeds, slowest first; training starts at half. */
+val TRAIN_SPEEDS = listOf(0.25f, 0.5f, 1f)
 
-    private companion object {
-        const val MIN_SPREAD = 0.15f
-    }
+fun speedLabel(speed: Float): String = when (speed) {
+    0.25f -> "¼×"
+    0.5f -> "½×"
+    else -> "1×"
 }
-
-/** A finger's level: [press] 0-1 (0.5 middling) spans 0.25-0.75, and [slide] adds or takes away. */
-fun trainLevel(press: Float, slide: Float): Float = (0.25f + press * 0.5f + slide).coerceIn(0.05f, 1f)
 
 @Composable
 private fun Line(label: String, text: String) {

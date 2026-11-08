@@ -2,7 +2,6 @@ package com.oak404.redcast
 
 import com.oak404.redcast.sync.TrainedTrack
 import com.oak404.redcast.sync.trainedMarkdown
-import com.oak404.redcast.ui.PressureRange
 import com.oak404.redcast.ui.trainLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,28 +40,13 @@ class TrainedTracksTest {
     }
 
     @Test
-    fun aScreenThatCantTellPressureCountsEveryPressAsMiddling() {
-        val range = PressureRange()
-        assertEquals(0.5f, range.place(1f), 0f)
-        assertEquals(0.5f, range.place(1f), 0f)
-        assertEquals(0.5f, range.place(1.05f), 0f)
-    }
-
-    @Test
-    fun oncePressureVariesAHarderPressIsStronger() {
-        val range = PressureRange()
-        range.place(0.2f)
-        range.place(0.8f)
-        assertTrue(range.place(0.7f) > range.place(0.3f))
-        assertEquals(1f, range.place(0.8f), 0.001f)
-    }
-
-    @Test
-    fun slidingUpAddsAndTheLevelStaysInRange() {
-        assertEquals(0.5f, trainLevel(0.5f, 0f), 0.001f)
-        assertTrue(trainLevel(0.5f, 0.3f) > trainLevel(0.5f, 0f))
-        assertEquals(1f, trainLevel(1f, 2f), 0f)
-        assertEquals(0.05f, trainLevel(0f, -2f), 0f)
+    fun theFingersHeightIsTheLevelLikeAFader() {
+        assertEquals(1f, trainLevel(0f, 1000f), 0f)
+        assertEquals(0.75f, trainLevel(250f, 1000f), 0.001f)
+        // The bottom is barely on, not off: off is letting go.
+        assertEquals(0.05f, trainLevel(1000f, 1000f), 0f)
+        assertEquals(0.05f, trainLevel(1200f, 1000f), 0f)
+        assertEquals(1f, trainLevel(-50f, 1000f), 0f)
     }
 
     @Test
