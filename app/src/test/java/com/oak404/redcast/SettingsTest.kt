@@ -72,4 +72,11 @@ class SettingsTest {
         assertEquals(1.8f, clip(1000, 100).aspectRatio, 0.001f)
         assertEquals(0.5f, clip(100, 1000).aspectRatio, 0.001f)
     }
+
+    @Test
+    fun clipLengthSurvivesASaveAndOddValuesFallBackToAny() {
+        val settings = Settings(toyMinClipSec = 30)
+        assertEquals(30, settingsFrom(JSONObject(settings.toJson().toString())).toyMinClipSec)
+        assertEquals(0, settingsFrom(JSONObject().put("toyMinClipSec", 17)).toyMinClipSec)
+    }
 }

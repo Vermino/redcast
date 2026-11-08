@@ -158,6 +158,33 @@ serve the tracks from a small API instead of shipping them in the app; add
 pose tracking (hips) where a body is in view; and a thumbs up/down in the
 player to collect which tracks feel right.
 
+## Train mode and clip length (dev builds)
+
+Train mode is the precise way to say what a clip should feel like. Press
+**Train** on the dev strip: the clip loops, swiping and tap-to-pause are off,
+and the toy follows your finger. Hold anywhere on the clip while it should
+vibrate and let go where it should be still. How hard you press sets the
+strength on screens that report pressure (`PressureRange` only trusts it once
+a screen has shown it varies; many report a fixed value). Sliding up from
+where you pressed makes it stronger and down weaker, on any phone.
+
+Every 50 ms tick while the clip plays is recorded into a trained track
+(`sync/TrainedTracks.kt`): one character per step, `0`-`9`, or `.` where
+nothing was recorded. A track kept at least half pressed out is what the toy
+follows for that clip from then on, ahead of prepared tracks. Send toy
+feedback puts each trained track in the issue as a fenced ` ```trained <id>`
+block, for `tools/vibetracks` to learn from, and clears it from the phone.
+
+Short clips make the toy jump from one scene to the next. Two things help:
+
+- A clip change no longer drops the toy to still. The governor holds the last
+  level until the next clip's first reading (a second at most), and Build
+  carries its swell across.
+- Settings → Toys → **Clip length** (Any, 15 s, 30 s or 45 s) keeps shorter
+  clips out of the player while a toy mode is on. The clip you tapped still
+  plays first; the rest of the listing is filtered (`Feed.filtered`), reading
+  up to five pages ahead to find one long enough.
+
 ## Several toys
 
 Up to four toys can be paired at once, for one person with two toys (say an
@@ -197,7 +224,8 @@ from (`toys/`):
   clip's loudest or busiest moment reaches the ceiling, never more.
 - Nothing reaches a toy until the viewer presses start in the player.
 - A level only holds while fresh readings arrive: the toy goes quiet within a
-  second of anything stopping the feed, and on pause at once.
+  second of anything stopping the feed (including a next clip that has no
+  reading yet), and on pause at once.
 - A run stops by itself after 10 minutes.
 - The stop button, leaving the player, the app going to the background,
   starting or ending a cast, turning the mode off and a lost Bluetooth link

@@ -25,12 +25,20 @@ class FeedbackIssues(
 ) {
     val available: Boolean get() = issuesUrl.isNotEmpty() && token.isNotEmpty()
 
-    suspend fun file(entries: List<FeedbackEntry>, version: String): FiledIssue = withContext(Dispatchers.IO) {
+    suspend fun file(
+        entries: List<FeedbackEntry>,
+        version: String,
+        trained: List<TrainedTrack> = emptyList(),
+    ): FiledIssue = withContext(Dispatchers.IO) {
         if (!available) throw IOException("This build can't file issues")
         val clips = entries.map { it.gifId }.distinct().size
+        val title = buildList {
+            if (entries.isNotEmpty()) add("${entries.size} notes on $clips clips")
+            if (trained.isNotEmpty()) add("${trained.size} trained clips")
+        }.joinToString(", ")
         val body = JSONObject()
-            .put("title", "Toy feedback: ${entries.size} notes on $clips clips ($version)")
-            .put("body", feedbackMarkdown(entries, version))
+            .put("title", "Toy feedback: $title ($version)")
+            .put("body", feedbackMarkdown(entries, version) + trainedMarkdown(trained))
             .toString()
             .toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
@@ -47,6 +55,23 @@ class FeedbackIssues(
             FiledIssue(json.getInt("number"), json.optString("html_url"))
         }
     }
+}
+
+/**
+ * Trained tracks for an issue: per clip, a link, how much was pressed out, and the levels (0-9,
+ * '.' not recorded) one character per 50 ms, a line per 5 seconds, for the track builder to read.
+ */
+fun trainedMarkdown(trained: List<TrainedTrack>): String {
+    if (trained.isEmpty()) return ""
+    val out = StringBuilder("\n## Trained tracks\n\nPressed out in train mode: one character per 50 ms, 0-9, `.` not pressed out yet.\n")
+    trained.forEach { track ->
+        out.append("\n### ").append(track.creator.ifEmpty { "?" })
+            .append(" · [").append(track.gifId).append("](https://www.redgifs.com/watch/").append(track.gifId).append(")")
+            .append(" · ").append((track.covered * 100).toInt()).append("% pressed out\n\n```trained ").append(track.gifId).append("\n")
+        track.levels.chunked(100).forEach { out.append(it).append("\n") }
+        out.append("```\n")
+    }
+    return out.toString()
 }
 
 /** The report as Markdown for an issue: a section per clip with a link, then one line per note. */

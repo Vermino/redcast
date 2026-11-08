@@ -10,7 +10,7 @@ class Feeds(private val api: RedgifsApi, private val library: Library) {
 
     fun create(source: FeedSource): Feed = when (source) {
         is ApiFeed -> Feed(source) { page -> visible(api.feed(source, page)) }
-        FeedSource.Mix -> Feed(source, ::loadMix)
+        FeedSource.Mix -> Feed(source, loader = ::loadMix)
         is FeedSource.Similar -> Feed(source) { page -> visible(loadSimilar(source.gif, page)) }
         is FeedSource.SavedList -> {
             val saved = library.lists.value[source.name].orEmpty()

@@ -8,6 +8,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,11 +22,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -48,14 +47,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.oak404.redcast.R
 import com.oak404.redcast.sync.ClipNote
@@ -85,14 +83,14 @@ val REACTIONS = listOf(
     Reaction("Should go", R.drawable.react_go),
 )
 
-/** A tapped reaction on its way up and out, from where its button is ([fromX] in px). */
-private data class Floating(val id: Long, val reaction: Reaction, val fromX: Float)
+/** A tapped reaction on its way out, from its [row] on the rail. */
+private data class Floating(val id: Long, val reaction: Reaction, val row: Int)
 
 /**
  * Dev builds: a compact strip over the clip. The clip's track (or the last few seconds of a
- * live reading) with a playhead you can drag to scrub, and a row of reactions to tap at the
- * moment something feels right or wrong; each one floats up as it's saved. Tap the header for
- * what the clip should feel like, earlier notes and each toy's level.
+ * live reading) with a playhead you can drag to scrub, and Train, Note and Undo. The reactions
+ * are in a [ReactionRail] down the side. Tap the header for what the clip should feel like,
+ * earlier notes and each toy's level.
  */
 @Composable
 fun ToyDevPanel(
@@ -108,13 +106,12 @@ fun ToyDevPanel(
     onFeedback: (label: String, note: String) -> Unit,
     onUndo: () -> Unit,
     onSeek: (Long) -> Unit,
+    training: Boolean,
+    onTrain: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
-    val floating = remember { mutableStateListOf<Floating>() }
-    var rowWidth by remember { mutableStateOf(0) }
     // Live readings have no track to draw, so keep the last few seconds of what the toy was fed.
     val history = remember(live.gifId) { mutableStateListOf<Float>() }
     LaunchedEffect(live) {
@@ -138,6 +135,8 @@ fun ToyDevPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val source = when {
+                    ui.source == SyncSource.Finger -> "Training"
+                    ui.source == SyncSource.Trained -> "Your track"
                     track != null -> "Prepared" + (track.bpm?.let { " $it/min" } ?: "")
                     ui.source == SyncSource.Motion || ui.source == SyncSource.MotionNoSound -> "Motion"
                     else -> "Sound"
@@ -161,27 +160,13 @@ fun ToyDevPanel(
             ScrubGraph(track, live.positionMs, length, history, onSeek, Modifier.fillMaxWidth().height(28.dp))
 
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp).onSizeChanged { rowWidth = it.width },
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val slots = REACTIONS.size + if (saved > 0) 2 else 1
-                REACTIONS.forEachIndexed { index, reaction ->
-                    Image(
-                        painterResource(reaction.icon),
-                        contentDescription = reaction.label,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onFeedback(reaction.label, "")
-                                floating += Floating(System.nanoTime(), reaction, rowWidth * (index + 0.5f) / slots)
-                            }
-                            .padding(3.dp),
-                    )
-                }
-                SmallButton(Icons.Default.Edit, "Note") { writing = true }
-                if (saved > 0) SmallButton(Icons.AutoMirrored.Filled.Undo, "Undo last") { onUndo() }
+                LabelButton(if (training) "Done training" else "Train", highlight = training, onClick = onTrain)
+                LabelButton("Note") { writing = true }
+                if (saved > 0) LabelButton("Undo") { onUndo() }
             }
 
             if (open) {
@@ -200,19 +185,13 @@ fun ToyDevPanel(
                 }
                 if (perToy.isNotEmpty()) Line("Toys", perToy)
                 Line("Clip", listOfNotNull(creator, "tap or drag the strip to scrub").joinToString(" · "))
+                Line("Train", "Press Train, then hold anywhere on the clip while it should vibrate; press harder or slide up for stronger. Your track goes with the feedback, and the toy follows it next time.")
                 Text(
                     "Send them from Settings → Toys",
                     color = Dim,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
-            }
-        }
-
-        // Reactions float down over the clip from the button that was tapped, and fade.
-        floating.forEach { item ->
-            key(item.id) {
-                FloatingReaction(item) { floating.remove(item) }
             }
         }
     }
@@ -236,6 +215,50 @@ fun ToyDevPanel(
     }
 }
 
+/**
+ * The reactions down the side of the clip, each with its name, like live-stream reactions: tap
+ * one at the moment it applies and it floats off over the clip as it's saved.
+ */
+@Composable
+fun ReactionRail(onReact: (String) -> Unit, modifier: Modifier = Modifier) {
+    val haptics = LocalHapticFeedback.current
+    val floating = remember { mutableStateListOf<Floating>() }
+    Box(modifier) {
+        Column(
+            Modifier
+                .background(Color(0x77000000), RoundedCornerShape(16.dp))
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            REACTIONS.forEachIndexed { index, reaction ->
+                Column(
+                    Modifier
+                        .width(RAIL_WIDTH)
+                        .height(RAIL_ROW)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onReact(reaction.label)
+                            floating += Floating(System.nanoTime(), reaction, index)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Image(painterResource(reaction.icon), contentDescription = null, modifier = Modifier.size(34.dp))
+                    Text(reaction.label, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+        floating.forEach { item ->
+            key(item.id) {
+                FloatingReaction(item) { floating.remove(item) }
+            }
+        }
+    }
+}
+
+private val RAIL_WIDTH = 68.dp
+private val RAIL_ROW = 56.dp
+
 @Composable
 private fun FloatingReaction(item: Floating, onDone: () -> Unit) {
     val move = remember { Animatable(0f) }
@@ -245,26 +268,117 @@ private fun FloatingReaction(item: Floating, onDone: () -> Unit) {
     }
     val t = move.value
     val sway = when (item.id % 3) { 0L -> -1f; 1L -> 1f; else -> 0f }
-    val x = with(LocalDensity.current) { item.fromX.toDp() } - 22.dp + (sway * 18 * t).dp
+    // From its row on the rail, out across the clip and up.
     Image(
         painterResource(item.reaction.icon),
         contentDescription = null,
         modifier = Modifier
-            .offset(x = x, y = 70.dp + (160 * t).dp)
-            .size((44 + 20 * t).dp)
+            .offset(
+                x = 18.dp + (160 * t).dp,
+                y = RAIL_ROW * item.row + 10.dp - (110 * t).dp + (sway * 20 * t).dp,
+            )
+            .size((36 + 26 * t).dp)
             .alpha(1f - t * t),
     )
 }
 
 @Composable
-private fun SmallButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun LabelButton(label: String, highlight: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        color = Color.White,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier
+            .background(if (highlight) Color(0xDDE5383B) else Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
+}
+
+/**
+ * Train mode, over the clip: hold anywhere while it should vibrate. How hard you press sets the
+ * strength on screens that report pressure; sliding up from where you pressed makes it stronger
+ * and down weaker on any phone. [onLevel] gets 0-1 while pressed, and 0 once let go.
+ */
+@Composable
+fun TrainPad(level: Float, pressed: Boolean, onLevel: (level: Float, pressed: Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val pressure = remember { PressureRange() }
     Box(
-        Modifier.size(34.dp).background(Color(0x33FFFFFF), CircleShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+        modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                val startY = down.position.y
+                fun levelOf(change: PointerInputChange): Float =
+                    trainLevel(pressure.place(change.pressure), (startY - change.position.y) / (size.height * 0.35f))
+                onLevel(levelOf(down), true)
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    change.consume()
+                    if (!change.pressed) break
+                    onLevel(levelOf(change), true)
+                }
+                onLevel(0f, false)
+            }
+        },
     ) {
-        Icon(icon, label, tint = Color.White, modifier = Modifier.size(18.dp))
+        // A meter down the right edge.
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
+                .width(14.dp)
+                .height(METER)
+                .background(Color(0x44FFFFFF), RoundedCornerShape(7.dp)),
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .width(14.dp)
+                    .height(METER * level.coerceIn(0f, 1f))
+                    .background(Live, RoundedCornerShape(7.dp)),
+            )
+        }
+        if (!pressed) {
+            Text(
+                "Hold while it should vibrate\nPress harder or slide up for stronger",
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0x99000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
     }
 }
+
+private val METER = 220.dp
+
+/**
+ * The range of pressures this screen has reported, so a press can be placed in it. Many screens
+ * report a fixed pressure; until it has really varied, every press counts as middling.
+ */
+class PressureRange {
+    private var low = Float.MAX_VALUE
+    private var high = -Float.MAX_VALUE
+
+    /** Where [pressure] sits, 0-1, or 0.5 while the screen hasn't shown it can tell. */
+    fun place(pressure: Float): Float {
+        low = minOf(low, pressure)
+        high = maxOf(high, pressure)
+        val spread = high - low
+        return if (spread < MIN_SPREAD) 0.5f else ((pressure - low) / spread).coerceIn(0f, 1f)
+    }
+
+    private companion object {
+        const val MIN_SPREAD = 0.15f
+    }
+}
+
+/** A finger's level: [press] 0-1 (0.5 middling) spans 0.25-0.75, and [slide] adds or takes away. */
+fun trainLevel(press: Float, slide: Float): Float = (0.25f + press * 0.5f + slide).coerceIn(0.05f, 1f)
 
 @Composable
 private fun Line(label: String, text: String) {

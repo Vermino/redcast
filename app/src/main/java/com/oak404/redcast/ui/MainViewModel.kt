@@ -24,6 +24,7 @@ import com.oak404.redcast.data.SelfInstaller
 import com.oak404.redcast.data.isNewer
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.Signal
+import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.data.Suggestion
 import com.oak404.redcast.data.TrendingTag
 import com.oak404.redcast.data.videoUrl
@@ -167,8 +168,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openGif(feed: Feed, index: Int) {
-        backStack += Route.Player(feed, index)
-        if (cast.deviceName.value != null) cast.play(feed, index)
+        // With the toy on, short clips are left out so it isn't jumping from clip to clip.
+        val settings = library.settings.value
+        val min = settings.toyMinClipSec
+        val tapped = feed.items.value.getOrNull(index)
+        val (playing, at) = if (settings.toyMode != ToyMode.Off && min > 0 && tapped != null) {
+            feed.filtered(tapped) { it.durationSec >= min } to 0
+        } else {
+            feed to index
+        }
+        backStack += Route.Player(playing, at)
+        if (cast.deviceName.value != null) cast.play(playing, at)
     }
 
     /** Opens [feed] in random order, starting from whatever comes up first. */

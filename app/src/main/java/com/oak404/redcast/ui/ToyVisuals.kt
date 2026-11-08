@@ -210,6 +210,8 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
     val following = when {
         ui.reading -> "Reading motion"
         ui.failed -> "Can't read motion"
+        ui.source == SyncSource.Finger -> "Training"
+        ui.source == SyncSource.Trained -> "Your track"
         ui.source == SyncSource.Sound -> "Sound"
         ui.source == SyncSource.Prepared -> "Prepared" + (ui.bpm?.let { " · $it/min" } ?: "")
         ui.source == SyncSource.Motion -> "Motion" + (ui.bpm?.let { " · $it/min" } ?: "")

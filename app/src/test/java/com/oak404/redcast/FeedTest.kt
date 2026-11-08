@@ -42,4 +42,24 @@ class FeedTest {
         feed.remove(setOf("a", "c"))
         assertEquals(listOf("b"), feed.ids())
     }
+
+    private fun clip(id: String, sec: Double) = Gif(id, "someone", "", "", "", "", sec, emptyList())
+
+    @Test
+    fun aFilteredFeedKeepsTheTappedClipFirstAndOnlyLongerOnesAfter(): Unit = runBlocking {
+        val pages = listOf(
+            listOf(clip("a", 6.0), clip("b", 40.0), clip("c", 8.0)),
+            listOf(clip("d", 7.0), clip("e", 5.0)),
+            listOf(clip("f", 60.0)),
+        )
+        val feed = Feed(FeedSource.Liked) { page -> GifPage(pages[page - 1], pages = pages.size) }
+        feed.ensureLoaded(3)
+        val long = feed.filtered(clip("c", 8.0)) { it.durationSec >= 30 }
+        assertEquals(listOf("c", "b"), long.ids())
+        // The next page has nothing long enough, so it reads on to the one after.
+        long.loadMore()
+        assertEquals(listOf("c", "b", "f"), long.ids())
+        // The full listing is untouched.
+        assertEquals(listOf("a", "b", "c"), feed.ids())
+    }
 }

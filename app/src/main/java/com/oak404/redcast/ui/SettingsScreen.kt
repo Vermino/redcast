@@ -76,6 +76,7 @@ import com.oak404.redcast.data.VideoQuality
 import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.ToyLink
 import com.oak404.redcast.toys.ToyPref
+import com.oak404.redcast.data.TOY_CLIP_LENGTHS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -337,6 +338,13 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                 ToyResponse::label,
                 note = "Steady keeps a low buzz through a scene; Punchy jumps with every sound.",
             ) { choice -> viewModel.updateSettings { it.copy(toyResponse = choice) } }
+            Choices(
+                "Clip length",
+                TOY_CLIP_LENGTHS,
+                settings.toyMinClipSec,
+                { if (it == 0) "Any" else "${it}s+" },
+                note = "Leaves out short clips while the toy is on, so it isn't jumping from clip to clip.",
+            ) { choice -> viewModel.updateSettings { it.copy(toyMinClipSec = choice) } }
             Choices("Motion from", MotionArea.entries, settings.motionArea, MotionArea::label) { choice ->
                 viewModel.updateSettings { it.copy(motionArea = choice) }
             }
@@ -578,6 +586,8 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
     val context = LocalContext.current
     val feedback = RedcastApp.get(context).toyFeedback
     val entries by feedback.entries.collectAsStateWithLifecycle()
+    val trainedStore = RedcastApp.get(context).trained
+    val trained by trainedStore.tracks.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -588,21 +598,27 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
         "Over the player: the clip's track and where you are in it, what it should feel like, and buttons to say how it felt.",
         settings.toyDev,
     ) { on -> viewModel.updateSettings { it.copy(toyDev = on) } }
-    val summary = "${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips"
+    val summary = buildList {
+        if (entries.isNotEmpty()) add("${entries.size} notes from ${entries.map { it.gifId }.distinct().size} clips")
+        if (trained.isNotEmpty()) add("${trained.size} trained clips")
+    }.joinToString(", ")
+    val nothing = entries.isEmpty() && trained.isEmpty()
     if (issues.available) {
         Row(
             if (sending) "Sending…" else "Send toy feedback to Forgejo",
-            if (entries.isEmpty()) "Nothing yet. Tap the buttons in the dev overlay while a clip plays."
+            if (nothing) "Nothing yet. Tap the reactions or train a clip in the dev overlay."
             else "$summary. Files them as an issue on the Redcast repo, then clears them here.",
         ) {
-            if (entries.isEmpty() || sending) return@Row
+            if (nothing || sending) return@Row
             sending = true
             val batch = entries
+            val trainedBatch = trained.values.filter { it.covered > 0f }
             scope.launch {
                 try {
-                    val issue = issues.file(batch, version)
+                    val issue = issues.file(batch, version, trainedBatch)
                     // Only what was sent: notes taken while it was sending stay.
                     feedback.removeFirst(batch.size)
+                    trainedStore.remove(trainedBatch.map { it.gifId })
                     Toast.makeText(context, "Filed as issue #${issue.number}", Toast.LENGTH_LONG).show()
                 } catch (e: IOException) {
                     Toast.makeText(context, e.message ?: "Couldn't file the issue", Toast.LENGTH_LONG).show()
@@ -624,17 +640,18 @@ private fun ToyDevSettings(viewModel: MainViewModel, settings: Settings) {
             .putExtra(Intent.EXTRA_TEXT, feedbackReport(entries, version))
         context.startActivity(Intent.createChooser(send, "Share toy feedback"))
     }
-    if (entries.isNotEmpty()) {
-        Row("Clear toy feedback", "Once it's shared") { confirmClear = true }
+    if (!nothing) {
+        Row("Clear toy feedback", "Notes and trained clips, once they're shared") { confirmClear = true }
     }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear ${entries.size} notes?") },
+            title = { Text("Clear $summary?") },
             text = { Text("They're only on this phone, so share them first.") },
             confirmButton = {
                 TextButton(onClick = {
                     feedback.clear()
+                    trainedStore.clear()
                     confirmClear = false
                 }) { Text("Clear") }
             },

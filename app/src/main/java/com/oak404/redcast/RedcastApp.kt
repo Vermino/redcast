@@ -57,6 +57,7 @@ class RedcastApp : Application() {
         ClipNotes { runCatching { assets.open(ClipNotes.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
     }
     val toyFeedback by lazy { ToyFeedback(this) }
+    val trained by lazy { com.oak404.redcast.sync.TrainedTracks(this) }
     val feedbackIssues by lazy {
         FeedbackIssues(
             http,

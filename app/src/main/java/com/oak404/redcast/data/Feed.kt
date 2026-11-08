@@ -9,7 +9,12 @@ import org.json.JSONException
 import java.io.IOException
 
 /** One paged listing, shared by the grid, the phone player and the Cast queue. */
-class Feed(val source: FeedSource, private val loader: suspend (Int) -> GifPage) {
+class Feed(
+    val source: FeedSource,
+    /** Which clips this listing shows; the rest of each page is passed over. */
+    private val keep: (Gif) -> Boolean = { true },
+    private val loader: suspend (Int) -> GifPage,
+) {
 
     private val _items = MutableStateFlow<List<Gif>>(emptyList())
     val items: StateFlow<List<Gif>> = _items.asStateFlow()
@@ -66,8 +71,18 @@ class Feed(val source: FeedSource, private val loader: suspend (Int) -> GifPage)
         if (gifIds.isNotEmpty()) _items.value = _items.value.filterNot { it.id in gifIds }
     }
 
+    /**
+     * The same listing showing only clips that pass [keep], from where this one has got to, with
+     * [first] at the front whatever it is (the clip that was tapped).
+     */
+    fun filtered(first: Gif, keep: (Gif) -> Boolean): Feed = Feed(source, keep, loader).also { child ->
+        child._items.value = listOf(first) + _items.value.filter { it.id != first.id && keep(it) }
+        child.nextPage = nextPage
+        child._exhausted.value = _exhausted.value
+    }
+
     /** A new feed over the same source, shuffled a page at a time. */
-    fun shuffled(): Feed = Feed(source) { page ->
+    fun shuffled(): Feed = Feed(source, keep) { page ->
         loader(page).let { it.copy(gifs = it.gifs.shuffled()) }
     }
 
@@ -75,11 +90,16 @@ class Feed(val source: FeedSource, private val loader: suspend (Int) -> GifPage)
         _loading.value = true
         _error.value = null
         return try {
-            val page = loader(nextPage)
-            nextPage++
-            val known = _items.value.mapTo(HashSet()) { it.id }
-            _items.value += page.gifs.filter { known.add(it.id) }
-            if (page.gifs.isEmpty() || nextPage > page.pages) _exhausted.value = true
+            // A filtered listing may pass over a whole page; look a few further for something.
+            var tries = 0
+            do {
+                val page = loader(nextPage)
+                nextPage++
+                val known = _items.value.mapTo(HashSet()) { it.id }
+                val added = page.gifs.filter { keep(it) && known.add(it.id) }
+                _items.value += added
+                if (page.gifs.isEmpty() || nextPage > page.pages) _exhausted.value = true
+            } while (added.isEmpty() && !_exhausted.value && ++tries < FILTERED_PAGES)
             true
         } catch (t: IOException) {
             _error.value = t
@@ -92,3 +112,6 @@ class Feed(val source: FeedSource, private val loader: suspend (Int) -> GifPage)
         }
     }
 }
+
+/** Pages a filtered listing reads at most to find one clip that passes. */
+private const val FILTERED_PAGES = 5

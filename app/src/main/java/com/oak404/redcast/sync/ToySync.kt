@@ -32,6 +32,10 @@ enum class SyncSource {
     MotionNoSound,
     /** The clip's vibe track, made ahead of time. */
     Prepared,
+    /** The viewer's own track for this clip, pressed out in train mode. */
+    Trained,
+    /** Train mode: the viewer's finger, right now. */
+    Finger,
 }
 
 data class ToySyncUi(
@@ -69,6 +73,7 @@ class ToySync(
     private val prepared: PreparedTracks,
     private val settings: StateFlow<Settings>,
     private val scope: CoroutineScope,
+    private val trained: TrainedTracks? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val scheduler = object : Scheduler {
@@ -169,6 +174,12 @@ class ToySync(
      */
     var remote = false
 
+    /**
+     * Train mode: the toy follows the viewer's finger (0-1, 0 when not pressing) instead of the
+     * clip. Null when not training.
+     */
+    var manual: Float? = null
+
     fun prepare(gifs: List<Gif>, urlOf: (Gif) -> String) {
         val wanted = if (settings.value.toyMode == ToyMode.Off) {
             emptyList()
@@ -189,11 +200,10 @@ class ToySync(
         tap.response = settings.value.toyResponse.amount
         this.positionMs = positionMs
         if (gif?.id != current?.id) {
+            // The next clip carries on from this one: no drop to still in between. The build keeps
+            // its swell, and the toy holds until the new clip's first reading (a second at most).
             intensity = null
-            build.reset()
             current = gif
-            // A new clip starts still, whatever the last one ended on.
-            governor.quiet()
         }
         if (governor.run != ToyRun.Running || gif == null) {
             intensity = null
@@ -206,6 +216,8 @@ class ToySync(
         }
         val timeline = timelines[key(gif)]
         val intensity = when (sourceFor(gif)) {
+            SyncSource.Finger -> manual
+            SyncSource.Trained -> trained?.get(gif.id)?.timeline()?.intensityAt(positionMs)
             SyncSource.Prepared -> prepared[gif.id]?.intensityAt(positionMs)
             SyncSource.Sound -> tap.intensityAt()
             else -> when {
@@ -225,6 +237,8 @@ class ToySync(
     }
 
     private fun sourceFor(gif: Gif): SyncSource = when {
+        manual != null -> SyncSource.Finger
+        (trained?.get(gif.id)?.covered ?: 0f) >= TRAINED_ENOUGH -> SyncSource.Trained
         settings.value.toyPrepared && prepared[gif.id] != null -> SyncSource.Prepared
         settings.value.toyMode == ToyMode.Motion || remote -> SyncSource.Motion
         gif.hasAudio -> SyncSource.Sound
@@ -279,6 +293,8 @@ class ToySync(
 
     companion object {
         const val TICK_MS = 50L
+        /** A trained track the toy follows once this much of the clip is pressed out. */
+        const val TRAINED_ENOUGH = 0.5f
         private const val KEEP_TIMELINES = 8
     }
 }

@@ -66,6 +66,8 @@ data class Settings(
     val toyPrepared: Boolean = true,
     /** Dev builds: show the track, notes and feedback buttons over the player. */
     val toyDev: Boolean = false,
+    /** With the toy on, the player only shows clips at least this long (0: any). */
+    val toyMinClipSec: Int = 0,
     /** How each paired toy plays, by its Bluetooth address. */
     val toyPrefs: Map<String, ToyPref> = emptyMap(),
     val listDiscovery: Boolean = true,
@@ -85,6 +87,7 @@ data class Settings(
         .put("toyResponse", toyResponse.name)
         .put("toyPrepared", toyPrepared)
         .put("toyDev", toyDev)
+        .put("toyMinClipSec", toyMinClipSec)
         .put("toyPrefs", JSONObject().also { all -> toyPrefs.forEach { (address, pref) -> all.put(address, pref.toJson()) } })
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
@@ -106,6 +109,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyResponse = enumOr(json.optString("toyResponse"), defaults.toyResponse),
         toyPrepared = json.optBoolean("toyPrepared", defaults.toyPrepared),
         toyDev = json.optBoolean("toyDev", defaults.toyDev),
+        toyMinClipSec = json.optInt("toyMinClipSec", defaults.toyMinClipSec).takeIf { it in TOY_CLIP_LENGTHS } ?: 0,
         toyPrefs = json.optJSONObject("toyPrefs")?.let { all ->
             all.keys().asSequence().mapNotNull { address -> all.optJSONObject(address)?.let { address to ToyPref.from(it) } }.toMap()
         }.orEmpty(),
@@ -131,3 +135,6 @@ val Gif.aspectRatio: Float
 /** Newest first, with no repeats. */
 internal fun <T> pushRecent(items: List<T>, item: T, limit: Int, same: (T, T) -> Boolean = { a, b -> a == b }): List<T> =
     (listOf(item) + items.filterNot { same(it, item) }).take(limit)
+
+/** The clip lengths the toy setting offers, in seconds (0: any). */
+val TOY_CLIP_LENGTHS = listOf(0, 15, 30, 45)
