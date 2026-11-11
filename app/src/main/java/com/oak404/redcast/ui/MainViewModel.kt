@@ -53,18 +53,46 @@ sealed interface Route {
     data class Listing(val feed: Feed) : Route
     data class Creator(val userName: String, val order: String, val feed: Feed) : Route
     data class Player(val feed: Feed, val startIndex: Int) : Route
-    data object Settings : Route
+    data object Following : Route
+    /** The list of settings pages, or one of them. */
+    data class Settings(val page: SettingsPage? = null) : Route
 }
 
-enum class HomeTab(val label: String) {
-    Mix("My Mix"),
-    Trending("Trending"),
+/** Settings, a page at a time. */
+enum class SettingsPage(val title: String) {
+    Appearance("Appearance"),
+    Playback("Playback"),
+    Toys("Toys"),
+    Privacy("Privacy and data"),
+    Hidden("Muted and hidden"),
+    About("About and updates"),
+}
+
+/** The three places in the bottom bar. */
+enum class Section(val label: String) {
+    Feeds("Feeds"),
     Explore("Explore"),
-    Searches("Searches"),
-    ForYou("For You"),
-    Liked("Liked"),
-    Following("Following"),
-    Saved("Saved"),
+    Library("Library"),
+}
+
+/** Where Redcast can open: one of the feeds, or another section. */
+enum class HomeTab(val label: String, val section: Section) {
+    Mix("My Mix", Section.Feeds),
+    Trending("Trending", Section.Feeds),
+    ForYou("For You", Section.Feeds),
+    Explore("Explore", Section.Explore),
+    Library("Library", Section.Library),
+    ;
+
+    companion object {
+        val feeds = entries.filter { it.section == Section.Feeds }
+
+        /** A saved name, including the tabs that have since moved into Library. */
+        fun named(name: String): HomeTab = entries.firstOrNull { it.name == name }
+            ?: if (name in MOVED_TO_LIBRARY) Library else Mix
+
+        private val MOVED_TO_LIBRARY = setOf("Searches", "Liked", "Following", "Saved")
+    }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,9 +109,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val backStack = mutableStateListOf<Route>()
 
     val defaultTab: HomeTab
-        get() = HomeTab.entries.firstOrNull { it.name == library.settings.value.defaultTab } ?: HomeTab.Mix
+        get() = HomeTab.named(library.settings.value.defaultTab)
 
     var tab by mutableStateOf(defaultTab)
+
+    /** The feed last looked at, which the bottom bar's Feeds goes back to. */
+    private var feedTab = defaultTab.takeIf { it.section == Section.Feeds } ?: HomeTab.Mix
+
+    /** One of the feed tabs. */
+    fun showFeed(feed: HomeTab) {
+        feedTab = feed
+        tab = feed
+    }
+
+    /** The bottom bar: to a section's own page, from wherever this is. */
+    fun goTo(section: Section) {
+        if (searching) closeSearch()
+        backStack.clear()
+        tab = when (section) {
+            Section.Feeds -> feedTab
+            Section.Explore -> HomeTab.Explore
+            Section.Library -> HomeTab.Library
+        }
+    }
     var ageConfirmed by mutableStateOf(library.ageConfirmed)
         private set
 
@@ -103,6 +151,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Set when the sleep timer runs out; the phone player stays paused until it clears. */
     var sleeping by mutableStateOf(false)
+        private set
+
+    /** What the sleep timer was set to, while it's counting down. */
+    var sleepMinutes by mutableStateOf<Int?>(null)
         private set
 
     /** Where the phone player is, so a new Cast session can pick up from the same clip. */
@@ -189,7 +241,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun feedFor(tab: HomeTab): Feed = when (tab) {
         HomeTab.Mix -> mix
         HomeTab.ForYou -> forYou
-        HomeTab.Liked -> liked
         else -> trending
     }
 
@@ -402,6 +453,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openHistory() = openListing(FeedSource.History)
 
+    /** Signed in, the site's likes; signed out, the ones kept on this phone. */
+    fun openLiked() {
+        if (session.signedIn.value) backStack += Route.Listing(liked) else openSavedList(LOCAL_LIKES)
+    }
+
+    fun openFollowing() {
+        backStack += Route.Following
+    }
+
+    fun clearHistory() {
+        library.clearHistory()
+        val top = backStack.lastIndex
+        val route = backStack.getOrNull(top) as? Route.Listing ?: return
+        if (route.feed.source == FeedSource.History) backStack[top] = Route.Listing(feeds.create(FeedSource.History))
+    }
+
     /**
      * When Redcast comes to the front, at most every few hours (if allowed), or whenever the person
      * asks. Dev builds check more often and download a new build on their own.
@@ -525,8 +592,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
 
-    fun openSettings() {
-        backStack += Route.Settings
+    fun openSettings(page: SettingsPage? = null) {
+        backStack += Route.Settings(page)
     }
 
     fun confirmAge() {
@@ -657,8 +724,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unhideGifs() = library.updateTaste { it.copy(hiddenGifs = emptySet()) }
 
-    /** [index] is the clip's place in [from], which the site wants with every like. */
+    /** Signed out, likes are the clips in the [LOCAL_LIKES] list on this phone. */
+    fun isLiked(gif: Gif, siteLikes: Set<String>, lists: Map<String, List<Gif>>, signedIn: Boolean): Boolean =
+        if (signedIn) gif.id in siteLikes else lists[LOCAL_LIKES].orEmpty().any { it.id == gif.id }
+
+    /**
+     * [index] is the clip's place in [from], which the site wants with every like. Signed out, the
+     * like stays on the phone: it goes into the [LOCAL_LIKES] list and still teaches My Mix.
+     */
     fun toggleLike(gif: Gif, from: Feed?, index: Int) {
+        if (!session.signedIn.value) {
+            val had = library.lists.value[LOCAL_LIKES].orEmpty().any { it.id == gif.id }
+            if (had) {
+                library.removeFromList(LOCAL_LIKES, gif.id)
+            } else {
+                library.addToList(LOCAL_LIKES, gif)
+                library.updateTaste { it.record(gif, Signal.Liked) }
+                if (!library.localLikeHintSeen) {
+                    library.localLikeHintSeen = true
+                    _message.value = "Liked on this phone. Sign in to like on RedGIFs too."
+                }
+            }
+            return
+        }
         val wasLiked = gif.id in _likedIds.value
         _likedIds.value = if (wasLiked) _likedIds.value - gif.id else _likedIds.value + gif.id
         if (!wasLiked) library.updateTaste { it.record(gif, Signal.Liked) }
@@ -706,10 +794,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSleepTimer(minutes: Int?) {
         sleepJob?.cancel()
         sleeping = false
+        sleepMinutes = minutes
         if (minutes == null) return
         sleepJob = viewModelScope.launch {
             delay(minutes * MS_PER_MINUTE)
             sleeping = true
+            sleepMinutes = null
             cast.endSession()
         }
     }
@@ -749,22 +839,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshMix()
     }
 
-    private companion object {
-        const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
-        const val DEV_UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000L
+    companion object {
+        /** The list that holds likes made while signed out. */
+        const val LOCAL_LIKES = "Liked"
+        private const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
+        private const val DEV_UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000L
         /** Far more than any real export: a few thousand clips come to a couple of MB. */
-        const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
-        const val CREATOR_ORDER = "latest"
-        const val MAX_FOLLOWING_PAGES = 10
-        const val SEED_LIKES = 80
-        const val MIN_SUGGEST_LENGTH = 2
-        const val SUGGEST_DEBOUNCE_MS = 250L
-        const val MS_PER_MINUTE = 60_000L
-        const val SIMILAR_TIMEOUT_MS = 4_000L
-        const val FALLBACK_SIMILAR_TAGS = 2
-        const val NEW_CLIPS_EVERY_MS = 10 * 60 * 1000L
-        const val PRELOAD_UNMETERED = 3
-        const val PRELOAD_METERED = 2
-        const val PRELOAD_METERED_BYTES = 1_500_000L
+        private const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
+        private const val CREATOR_ORDER = "latest"
+        private const val MAX_FOLLOWING_PAGES = 10
+        private const val SEED_LIKES = 80
+        private const val MIN_SUGGEST_LENGTH = 2
+        private const val SUGGEST_DEBOUNCE_MS = 250L
+        private const val MS_PER_MINUTE = 60_000L
+        private const val SIMILAR_TIMEOUT_MS = 4_000L
+        private const val FALLBACK_SIMILAR_TAGS = 2
+        private const val NEW_CLIPS_EVERY_MS = 10 * 60 * 1000L
+        private const val PRELOAD_UNMETERED = 3
+        private const val PRELOAD_METERED = 2
+        private const val PRELOAD_METERED_BYTES = 1_500_000L
     }
 }

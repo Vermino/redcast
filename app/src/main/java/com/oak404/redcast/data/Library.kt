@@ -68,6 +68,10 @@ class Library(context: Context) {
         get() = prefs.getBoolean(KEY_SWIPE_HINT, false)
         set(value) = prefs.edit().putBoolean(KEY_SWIPE_HINT, value).apply()
 
+    var localLikeHintSeen: Boolean
+        get() = prefs.getBoolean(KEY_LOCAL_LIKE_HINT, false)
+        set(value) = prefs.edit().putBoolean(KEY_LOCAL_LIKE_HINT, value).apply()
+
     var seededFromLikes: Boolean
         get() = prefs.getBoolean(KEY_SEEDED, false)
         set(value) = prefs.edit().putBoolean(KEY_SEEDED, value).apply()
@@ -263,6 +267,7 @@ class Library(context: Context) {
         val EXPORT_KEYS = listOf("settings", "taste", "lists", "history", "searches", "savedSearches")
         const val KEY_AGE = "age_confirmed"
         const val KEY_SWIPE_HINT = "swipe_hint_seen"
+        const val KEY_LOCAL_LIKE_HINT = "local_like_hint_seen"
         const val KEY_UPDATE_CHECK = "update_check_ms"
         const val KEY_SKIPPED_VERSION = "skipped_version"
         const val KEY_DEV_TOKEN = "dev_update_token"

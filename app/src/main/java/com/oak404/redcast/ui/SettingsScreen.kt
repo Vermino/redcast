@@ -1,6 +1,15 @@
 package com.oak404.redcast.ui
 
 import android.content.Intent
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.ui.graphics.vector.ImageVector
 import java.io.IOException
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,9 +98,9 @@ import com.oak404.redcast.toys.ToyLink
 import com.oak404.redcast.toys.ToyPref
 import com.oak404.redcast.data.TOY_CLIP_LENGTHS
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The list of settings pages, or with [page] one of them. Each row says what is set now. */
 @Composable
-fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
+fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock, page: SettingsPage? = null) {
     val context = LocalContext.current
     val settings by viewModel.library.settings.collectAsStateWithLifecycle()
     val taste by viewModel.library.taste.collectAsStateWithLifecycle()
@@ -105,138 +114,216 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = viewModel::back) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
-        },
-    ) { padding ->
+    AppScaffold(viewModel, page?.title ?: "Settings", onBack = viewModel::back) {
         Column(
             Modifier
-                .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Section("Appearance") {
-                Choices("Theme", AppTheme.entries, settings.theme, AppTheme::label) { choice ->
-                    viewModel.updateSettings { it.copy(theme = choice) }
-                }
-                Choices("Feed layout", FeedLayout.entries, settings.layout, FeedLayout::label) { choice ->
-                    viewModel.updateSettings { it.copy(layout = choice) }
-                }
-                if (settings.layout != FeedLayout.List) {
-                    Choices("Columns", COLUMNS, settings.columns, { it.toString() }) { choice ->
-                        viewModel.updateSettings { it.copy(columns = choice) }
+            when (page) {
+                null -> SettingsHome(viewModel, appLock, settings, taste)
+                SettingsPage.Appearance -> {
+                    Section("Appearance") {
+                        Choices("Theme", AppTheme.entries, settings.theme, AppTheme::label) { choice ->
+                            viewModel.updateSettings { it.copy(theme = choice) }
+                        }
+                        Choices("Feed layout", FeedLayout.entries, settings.layout, FeedLayout::label) { choice ->
+                            viewModel.updateSettings { it.copy(layout = choice) }
+                        }
+                        if (settings.layout != FeedLayout.List) {
+                            Choices("Columns", COLUMNS, settings.columns, { it.toString() }) { choice ->
+                                viewModel.updateSettings { it.copy(columns = choice) }
+                            }
+                        }
+                        Choices("Open on", HomeTab.entries, viewModel.defaultTab, HomeTab::label) { choice ->
+                            viewModel.updateSettings { it.copy(defaultTab = choice.name) }
+                        }
                     }
                 }
-                Choices("Open on", HomeTab.entries, viewModel.defaultTab, HomeTab::label) { choice ->
-                    viewModel.updateSettings { it.copy(defaultTab = choice.name) }
+                SettingsPage.Playback -> {
+                    Section("Playback") {
+                        Choices(
+                            "Video quality",
+                            VideoQuality.entries,
+                            settings.quality,
+                            VideoQuality::label,
+                            note = "Auto uses HD on Wi-Fi and SD on mobile data. Chromecast always gets HD.",
+                        ) { choice ->
+                            viewModel.updateSettings { it.copy(quality = choice) }
+                        }
+                        Toggle(
+                            "Show promoted clips",
+                            "Promoted clips help support RedGIFs and are marked in the player",
+                            settings.showPromoted,
+                        ) { on -> viewModel.updateSettings { it.copy(showPromoted = on) } }
+                    }
                 }
-            }
-
-            Section("Playback") {
-                Choices(
-                    "Video quality",
-                    VideoQuality.entries,
-                    settings.quality,
-                    VideoQuality::label,
-                    note = "Auto uses HD on Wi-Fi and SD on mobile data. Chromecast always gets HD.",
-                ) { choice ->
-                    viewModel.updateSettings { it.copy(quality = choice) }
+                SettingsPage.Toys -> ToysSection(viewModel, settings)
+                SettingsPage.Privacy -> {
+                    Section("Privacy") {
+                        Toggle(
+                            "App lock",
+                            if (appLock.available) {
+                                "Fingerprint or screen lock to open, and hidden from recent apps"
+                            } else {
+                                "Set up a fingerprint or screen lock on this phone first"
+                            },
+                            appLock.enabled,
+                            enabled = appLock.available,
+                        ) { on -> appLock.enabled = on }
+                        Row("Watch history", "Clips you've opened, newest first") { viewModel.openHistory() }
+                        Row("Clear watch history", null, viewModel.library::clearHistory)
+                        Row("Clear search history", null, viewModel.library::clearSearches)
+                        Row("Export my data", "History, lists, searches and settings as a JSON file") {
+                            export.launch("redcast-data.json")
+                        }
+                        Row("Import data", "Adds lists, history, searches and taste from an export. Settings come from the file.") {
+                            import.launch(arrayOf("application/json", "application/octet-stream", "text/*"))
+                        }
+                    }
                 }
-                Toggle(
-                    "Show promoted clips",
-                    "Promoted clips help support RedGIFs and are marked in the player",
-                    settings.showPromoted,
-                ) { on -> viewModel.updateSettings { it.copy(showPromoted = on) } }
-            }
-
-            ToysSection(viewModel, settings)
-
-            Section("Privacy") {
-                Toggle(
-                    "App lock",
-                    if (appLock.available) {
-                        "Fingerprint or screen lock to open, and hidden from recent apps"
-                    } else {
-                        "Set up a fingerprint or screen lock on this phone first"
-                    },
-                    appLock.enabled,
-                    enabled = appLock.available,
-                ) { on -> appLock.enabled = on }
-                Row("Watch history", "Clips you've opened, newest first") { viewModel.openHistory() }
-                Row("Clear watch history", null, viewModel.library::clearHistory)
-                Row("Clear search history", null, viewModel.library::clearSearches)
-                Row("Export my data", "History, lists, searches and settings as a JSON file") {
-                    export.launch("redcast-data.json")
+                SettingsPage.Hidden -> {
+                    Section("Muted words") {
+                        MuteWordField(viewModel::muteWord)
+                        if (taste.mutedWords.isEmpty()) {
+                            Row(
+                                "No muted words",
+                                "Clips with a muted word in a tag or description never show up, in any feed or search",
+                            )
+                        }
+                        taste.mutedWords.sorted().forEach { word ->
+                            Hidden(word) { viewModel.unmuteWord(word) }
+                        }
+                    }
+                    Section("Hidden") {
+                        if (taste.hiddenTags.isEmpty() && taste.hiddenCreators.isEmpty() && taste.hiddenGifs.isEmpty()) {
+                            Row("Nothing hidden", "Hide clips, creators or tags from their menus")
+                        }
+                        taste.hiddenTags.sorted().forEach { tag ->
+                            Hidden("Tag: $tag") { viewModel.unhideTag(tag) }
+                        }
+                        taste.hiddenCreators.sorted().forEach { name ->
+                            Hidden(name) { viewModel.unhideCreator(name) }
+                        }
+                        if (taste.hiddenGifs.isNotEmpty()) {
+                            Hidden("${taste.hiddenGifs.size} hidden videos", viewModel::unhideGifs)
+                        }
+                    }
                 }
-                Row("Import data", "Adds lists, history, searches and taste from an export. Settings come from the file.") {
-                    import.launch(arrayOf("application/json", "application/octet-stream", "text/*"))
-                }
-            }
-
-            Section("Muted words") {
-                MuteWordField(viewModel::muteWord)
-                if (taste.mutedWords.isEmpty()) {
-                    Row(
-                        "No muted words",
-                        "Clips with a muted word in a tag or description never show up, in any feed or search",
-                    )
-                }
-                taste.mutedWords.sorted().forEach { word ->
-                    Hidden(word) { viewModel.unmuteWord(word) }
-                }
-            }
-
-            Section("Hidden") {
-                if (taste.hiddenTags.isEmpty() && taste.hiddenCreators.isEmpty() && taste.hiddenGifs.isEmpty()) {
-                    Row("Nothing hidden", "Hide clips, creators or tags from their menus")
-                }
-                taste.hiddenTags.sorted().forEach { tag ->
-                    Hidden("Tag: $tag") { viewModel.unhideTag(tag) }
-                }
-                taste.hiddenCreators.sorted().forEach { name ->
-                    Hidden(name) { viewModel.unhideCreator(name) }
-                }
-                if (taste.hiddenGifs.isNotEmpty()) {
-                    Hidden("${taste.hiddenGifs.size} hidden videos", viewModel::unhideGifs)
-                }
-            }
-
-            Section("About") {
-                val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                Row("Redcast $version", "Unofficial and open source. Not affiliated with RedGIFs.")
-                if (viewModel.devUpdates) {
-                    DevUpdates(viewModel)
-                } else {
-                    Row("Check for updates", "From the releases on GitHub") { viewModel.checkForUpdates(manual = true) }
-                }
-                Toggle(
-                    "Check automatically",
-                    if (viewModel.devUpdates) "Download new dev builds when Redcast opens and install them when you leave it."
-                    else "Look for a new version when Redcast opens. You choose whether to install it.",
-                    settings.checkForUpdates,
-                ) { on -> viewModel.updateSettings { it.copy(checkForUpdates = on) } }
-                if (Links.SUPPORT.isNotEmpty()) {
-                    Link("Support Redcast", "Help keep it going") { open(Links.SUPPORT) }
-                }
-                if (Links.SOURCE.isNotEmpty()) {
-                    Link("Source code", "On GitHub") { open(Links.SOURCE) }
-                }
-                Link("Cedarbrook", "An NSFW AI sim from 404 Oak, built on Chronicle. 18+.") {
-                    open(Links.CEDARBROOK)
+                SettingsPage.About -> {
+                    Section("About") {
+                        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                        Row("Redcast $version", "Unofficial and open source. Not affiliated with RedGIFs.")
+                        if (viewModel.devUpdates) {
+                            DevUpdates(viewModel)
+                        } else {
+                            Row("Check for updates", "From the releases on GitHub") { viewModel.checkForUpdates(manual = true) }
+                        }
+                        Toggle(
+                            "Check automatically",
+                            if (viewModel.devUpdates) "Download new dev builds when Redcast opens and install them when you leave it."
+                            else "Look for a new version when Redcast opens. You choose whether to install it.",
+                            settings.checkForUpdates,
+                        ) { on -> viewModel.updateSettings { it.copy(checkForUpdates = on) } }
+                        if (Links.SUPPORT.isNotEmpty()) {
+                            Link("Support Redcast", "Help keep it going") { open(Links.SUPPORT) }
+                        }
+                        if (Links.SOURCE.isNotEmpty()) {
+                            Link("Source code", "On GitHub") { open(Links.SOURCE) }
+                        }
+                        Link("Cedarbrook", "An NSFW AI sim from 404 Oak, built on Chronicle. 18+.") {
+                            open(Links.CEDARBROOK)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** Who is signed in, then a row per page with what it is set to. */
+@Composable
+private fun SettingsHome(viewModel: MainViewModel, appLock: AppLock, settings: Settings, taste: com.oak404.redcast.data.Taste) {
+    val context = LocalContext.current
+    val signedIn by viewModel.session.signedIn.collectAsStateWithLifecycle()
+    val userName by viewModel.userName.collectAsStateWithLifecycle()
+    val toys by viewModel.toys.status.collectAsStateWithLifecycle()
+    val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        ListItem(
+            leadingContent = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
+            headlineContent = { Text(if (signedIn) userName ?: "Signed in" else "Browsing as a guest") },
+            supportingContent = {
+                Text(if (signedIn) "Signed in to RedGIFs" else "Sign in for For You, your likes and who you follow")
+            },
+            trailingContent = {
+                TextButton(onClick = { if (signedIn) viewModel.signOut() else startLogin(context) }) {
+                    Text(if (signedIn) "Sign out" else "Sign in")
+                }
+            },
+            colors = rowColors,
+            modifier = if (signedIn && userName != null) Modifier.clickable { userName?.let(viewModel::openCreator) } else Modifier,
+        )
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        SettingsPage.entries.forEach { page ->
+            val summary = when (page) {
+                SettingsPage.Appearance -> listOf(
+                    settings.theme.label,
+                    if (settings.layout == FeedLayout.List) "list" else "${settings.layout.label.lowercase()}, ${settings.columns} columns",
+                    "opens on ${viewModel.defaultTab.label}",
+                ).joinToString(" · ")
+                SettingsPage.Playback ->
+                    "${settings.quality.label} quality · promoted clips ${if (settings.showPromoted) "shown" else "hidden"}"
+                SettingsPage.Toys -> toysSummary(toys, viewModel.toys.hasToys, settings)
+                SettingsPage.Privacy -> "App lock ${if (appLock.enabled) "on" else "off"} · history · export and import"
+                SettingsPage.Hidden -> hiddenSummary(taste)
+                SettingsPage.About -> "Redcast $version"
+            }
+            ListItem(
+                leadingContent = { Icon(page.icon, contentDescription = null) },
+                headlineContent = { Text(page.title) },
+                supportingContent = { Text(summary) },
+                trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                colors = rowColors,
+                modifier = Modifier.clickable { viewModel.openSettings(page) },
+            )
+        }
+    }
+}
+
+private val SettingsPage.icon: ImageVector
+    get() = when (this) {
+        SettingsPage.Appearance -> Icons.Default.Palette
+        SettingsPage.Playback -> Icons.Default.PlayCircle
+        SettingsPage.Toys -> Icons.Default.Vibration
+        SettingsPage.Privacy -> Icons.Default.Lock
+        SettingsPage.Hidden -> Icons.Default.Block
+        SettingsPage.About -> Icons.Default.Info
+    }
+
+internal fun toysSummary(status: com.oak404.redcast.toys.ToyStatus, paired: Boolean, settings: Settings): String {
+    if (!paired) return "No toy paired"
+    val toy = status.toys.firstOrNull { it.state == "connected" } ?: status.toys.firstOrNull()
+    val name = toy?.let { it.modelName.takeIf { model -> model != Lovense.UNKNOWN.name } ?: it.name } ?: "Toy"
+    val link = if (status.connected) "connected" else "not connected"
+    val follows = if (settings.toyMode == ToyMode.Off) "off in the player" else "follows ${settings.toyMode.label.lowercase()}"
+    return "$name $link · $follows"
+}
+
+internal fun hiddenSummary(taste: com.oak404.redcast.data.Taste): String {
+    fun count(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+    val parts = buildList {
+        if (taste.mutedWords.isNotEmpty()) add(count(taste.mutedWords.size, "muted word"))
+        if (taste.hiddenTags.isNotEmpty()) add(count(taste.hiddenTags.size, "tag"))
+        if (taste.hiddenCreators.isNotEmpty()) add(count(taste.hiddenCreators.size, "creator"))
+        if (taste.hiddenGifs.isNotEmpty()) add(count(taste.hiddenGifs.size, "video"))
+    }
+    return if (parts.isEmpty()) "Nothing muted or hidden" else parts.joinToString(" · ")
 }
 
 /**
@@ -350,7 +437,7 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
             settings.toyMode,
             ToyMode::label,
             note = when (settings.toyMode) {
-                ToyMode.Off -> "Pick Sound or Motion, then tap the toy bubble in the player to start."
+                ToyMode.Off -> "Off keeps the toy button out of the player. Pick Sound or Motion, then tap the toy button in the player to start."
                 ToyMode.Sound -> "Plays harder with louder moments. Clips without sound follow motion."
                 ToyMode.Motion -> "Follows each stroke on screen, read a few seconds before the clip plays."
             },
@@ -402,7 +489,7 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
         Row(
             "Safety",
             "The toy stops when you pause, leave the player, switch apps, cast, or lose the connection, " +
-                "and after 10 minutes. Tap the toy bubble in the player to stop it at once.",
+                "and after 10 minutes. The toy button in the player stops it at once.",
         )
     }
 }

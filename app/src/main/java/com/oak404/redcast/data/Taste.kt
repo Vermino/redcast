@@ -65,6 +65,20 @@ data class Taste(
     fun topTags(count: Int): List<String> =
         (pinnedTags + strongest(tagScores)).distinct().filterNot { it in hiddenTags || mutes(it) }.take(count)
 
+    /**
+     * The chips over My Mix: pinned tags, then the tags this person has taken to most. Only with
+     * nothing learned yet does it fall back to [popular] (the site's trending tags, the same for
+     * everyone), so the row is about the viewer rather than the site.
+     */
+    fun mixChips(popular: List<String>, learnedCount: Int = MIX_LEARNED, popularCount: Int = MIX_POPULAR): MixChips {
+        val shown = { tag: String -> tag !in hiddenTags && !mutes(tag) }
+        val pinned = pinnedTags.filter(shown)
+        val learned = strongest(tagScores).filter { it !in pinnedTags && shown(it) }.take(learnedCount)
+        val suggested = if (learned.isNotEmpty()) emptyList() else
+            popular.distinct().filter { it !in pinnedTags && shown(it) }.take(popularCount)
+        return MixChips(pinned, learned, suggested)
+    }
+
     fun topCreators(count: Int): List<String> =
         strongest(creatorScores).filterNot { it in hiddenCreators }.take(count)
 
@@ -78,7 +92,14 @@ data class Taste(
         const val MAX_SEEN = 3000
         const val MIN_SCORE = -10.0
         const val MAX_SCORE = 50.0
+        const val MIX_LEARNED = 10
+        const val MIX_POPULAR = 8
     }
+}
+
+/** My Mix's tag chips. [suggested] is only filled while there is nothing [learned]. */
+data class MixChips(val pinned: List<String>, val learned: List<String>, val suggested: List<String>) {
+    val isEmpty: Boolean get() = pinned.isEmpty() && learned.isEmpty() && suggested.isEmpty()
 }
 
 /** Orders candidates by personal fit, with overall popularity as a tie-breaker. */
