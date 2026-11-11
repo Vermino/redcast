@@ -14,7 +14,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.oak404.redcast.RedcastApp
+import com.oak404.redcast.data.ApiChangedException
 import com.oak404.redcast.data.Creator
+import com.oak404.redcast.data.NewClips
+import com.oak404.redcast.data.SavedSearch
+import com.oak404.redcast.data.SearchOrder
 import com.oak404.redcast.data.Feed
 import com.oak404.redcast.data.FeedSource
 import com.oak404.redcast.data.Gif
@@ -25,7 +29,10 @@ import com.oak404.redcast.data.isNewer
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.Signal
 import com.oak404.redcast.data.ToyMode
+import com.oak404.redcast.data.SearchQuery
 import com.oak404.redcast.data.Suggestion
+import com.oak404.redcast.data.normalizeWord
+import com.oak404.redcast.data.searchOf
 import com.oak404.redcast.data.TrendingTag
 import com.oak404.redcast.data.videoUrl
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +44,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.IOException
 
 sealed interface Route {
@@ -50,6 +60,7 @@ enum class HomeTab(val label: String) {
     Mix("My Mix"),
     Trending("Trending"),
     Explore("Explore"),
+    Searches("Searches"),
     ForYou("For You"),
     Liked("Liked"),
     Following("Following"),
@@ -128,6 +139,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var suggestJob: Job? = null
 
+    private val _newClips = MutableStateFlow<Map<SearchQuery, NewClips>>(emptyMap())
+
+    /** New clips per saved search, filled in by [refreshNewClips]. */
+    val newClips: StateFlow<Map<SearchQuery, NewClips>> = _newClips.asStateFlow()
+    private var newClipsCheckedAtMs = 0L
+    private var newClipsJob: Job? = null
+
+    /** Set when a reply from RedGIFs no longer has the shape Redcast reads. */
+    val apiChanged: StateFlow<ApiChangedException?> = api.changed
+
+    /** While "more like this" works out which tags to follow. */
+    var findingSimilar by mutableStateOf(false)
+        private set
+
     init {
         // Clips picked to try prepared toy tracks on.
         viewModelScope.launch(Dispatchers.IO) {
@@ -158,6 +183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // The tag row is a shortcut; My Mix works without it.
             }
         }
+        refreshNewClips()
     }
 
     fun feedFor(tab: HomeTab): Feed = when (tab) {
@@ -190,19 +216,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun search(query: String) {
-        val text = query.trim()
+    /** Whether the search bar is open, and the tags and words being put together in it. */
+    var searching by mutableStateOf(false)
+    var draft by mutableStateOf(SearchQuery())
+
+    fun openSearch(start: SearchQuery = SearchQuery()) {
+        draft = start
+        searching = true
         _suggestions.value = emptyList()
-        if (text.isNotEmpty()) {
-            library.addSearch(text)
-            openListing(FeedSource.Search(text))
+    }
+
+    fun closeSearch() {
+        searching = false
+        draft = SearchQuery()
+        _suggestions.value = emptyList()
+    }
+
+    /** Runs [query], or the draft with whatever is still typed in the box as its text. */
+    fun search(query: SearchQuery) {
+        _suggestions.value = emptyList()
+        val tidy = query.copy(text = query.text.trim())
+        if (tidy.isEmpty) return
+        library.addSearch(tidy.toRecent())
+        closeSearch()
+        openListing(tidy.toSource())
+    }
+
+    /** A tag suggestion joins the draft; anything else is searched as text. */
+    fun pickSuggestion(suggestion: Suggestion, exclude: Boolean = false) {
+        _suggestions.value = emptyList()
+        draft = when {
+            exclude -> draft.withExcluded(suggestion.text)
+            suggestion.isTag -> draft.withTag(suggestion.text)
+            else -> return search(draft.copy(text = suggestion.text))
         }
     }
 
-    fun openSuggestion(suggestion: Suggestion) {
-        _suggestions.value = emptyList()
-        library.addSearch(suggestion.text)
-        openListing(if (suggestion.isTag) FeedSource.Tag(suggestion.text) else FeedSource.Search(suggestion.text))
+    /** Opens the search bar on the search behind [feed], so it can be changed. */
+    fun editSearch(feed: Feed) {
+        val query = searchOf(feed.source) ?: SearchQuery()
+        if (backStack.lastOrNull().let { it is Route.Listing && it.feed === feed }) backStack.removeAt(backStack.lastIndex)
+        openSearch(query)
+    }
+
+    /** Replaces the listing on top with [feed]'s search narrowed by [tag], or with [tag] left out. */
+    fun narrow(feed: Feed, tag: String, exclude: Boolean = false) {
+        val query = searchOf(feed.source) ?: return
+        val narrowed = if (exclude) query.withExcluded(tag) else query.withTag(tag)
+        library.addSearch(narrowed.toRecent())
+        val top = backStack.lastIndex
+        val route = Route.Listing(feeds.create(narrowed.toSource()))
+        if (backStack.getOrNull(top).let { it is Route.Listing && it.feed === feed }) backStack[top] = route
+        else backStack += route
     }
 
     fun onQueryChanged(query: String) {
@@ -224,7 +289,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openTag(tag: String) = openListing(FeedSource.Tag(tag))
 
-    fun openSimilar(gif: Gif) = openListing(FeedSource.Similar(gif))
+    fun muteWord(text: String) {
+        val word = normalizeWord(text)
+        if (word.isNotEmpty()) library.updateTaste { it.copy(mutedWords = it.mutedWords + word) }
+    }
+
+    fun unmuteWord(word: String) = library.updateTaste { it.copy(mutedWords = it.mutedWords - word) }
+
+    fun muteTag(tag: String) = muteWord(tag)
+
+    /** Follows [gif]'s least common tags, falling back to its first ones if that takes too long. */
+    fun openSimilar(gif: Gif) {
+        if (findingSimilar) return
+        findingSimilar = true
+        viewModelScope.launch {
+            val tags = try {
+                withTimeoutOrNull(SIMILAR_TIMEOUT_MS) { feeds.similarTags(gif) }
+            } catch (_: IOException) {
+                null
+            }
+            findingSimilar = false
+            openListing(FeedSource.Similar(gif, tags ?: gif.tags.take(FALLBACK_SIMILAR_TAGS)))
+        }
+    }
+
+    /** Whether [feed]'s search is on the Searches tab. */
+    fun isSaved(query: SearchQuery?): Boolean =
+        query != null && library.savedSearches.value.any { it.query == query }
+
+    fun toggleSaved(query: SearchQuery) {
+        if (isSaved(query)) {
+            library.unsaveSearch(query)
+            _message.value = "Removed from Searches"
+        } else {
+            library.saveSearch(query, nowSec())
+            _message.value = "Saved to Searches. New clips will show up there."
+        }
+    }
+
+    fun unsave(query: SearchQuery) = library.unsaveSearch(query)
+
+    /** Opens a saved search, newest first when [newestFirst], and counts its clips as seen. */
+    fun openSavedSearch(saved: SavedSearch, newestFirst: Boolean) {
+        library.markSearchSeen(saved.query, nowSec())
+        _newClips.value -= saved.query
+        val query = if (newestFirst) saved.query.copy(order = SearchOrder.Latest) else saved.query
+        openListing(query.toSource())
+    }
+
+    /** Checks each saved search for new clips, at most every few minutes unless [force]d. */
+    fun refreshNewClips(force: Boolean = false) {
+        val saved = library.savedSearches.value
+        val now = System.currentTimeMillis()
+        if (saved.isEmpty() || newClipsJob?.isActive == true) return
+        if (!force && now - newClipsCheckedAtMs < NEW_CLIPS_EVERY_MS) return
+        newClipsCheckedAtMs = now
+        newClipsJob = viewModelScope.launch {
+            saved.forEach { search ->
+                try {
+                    val found = feeds.newClips(search)
+                    _newClips.value = if (found.count > 0) _newClips.value + (search.query to found)
+                    else _newClips.value - search.query
+                } catch (_: IOException) {
+                    // A count is a nicety; the search itself still opens.
+                }
+            }
+        }
+    }
+
+    fun dismissApiChanged() = api.dismissChanged()
+
+    /** A listing that has clips on screen couldn't fetch its next page. */
+    fun onLoadMoreFailed(error: Throwable) {
+        _message.value = error.message ?: "Couldn't load more"
+    }
+
+
+    /** Fetches the clips after [index] ahead of time: a few whole ones on Wi-Fi, the starts of two on data. */
+    fun preloadAfter(gifs: List<Gif>, index: Int) {
+        val metered = connectivity().isActiveNetworkMetered
+        val next = gifs.drop(index + 1).take(if (metered) PRELOAD_METERED else PRELOAD_UNMETERED)
+        app.preloader.preload(next.map(::playbackUrl), if (metered) PRELOAD_METERED_BYTES else null)
+    }
+
+    fun stopPreloading() = app.preloader.cancel()
+
+    fun importFrom(uri: Uri) {
+        viewModelScope.launch {
+            _message.value = try {
+                val json = withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val size = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                    if (size > MAX_IMPORT_BYTES) throw IOException("That file is too big to be a Redcast export")
+                    val input = resolver.openInputStream(uri) ?: throw IOException("Couldn't open that file")
+                    JSONObject(input.use { it.readBytes().decodeToString() })
+                }
+                val result = library.importJson(json)
+                refreshMix()
+                refreshNewClips(force = true)
+                result.summary
+            } catch (_: JSONException) {
+                "That file isn't a Redcast export"
+            } catch (e: IOException) {
+                e.message
+            }
+        }
+    }
+
+    private fun nowSec() = System.currentTimeMillis() / 1000
 
     fun openSavedList(name: String) = openListing(FeedSource.SavedList(name))
 
@@ -324,6 +496,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 })
             } catch (e: IOException) {
                 _message.value = e.message
+            } catch (e: RuntimeException) {
+                // No installer to hand the file to, or the file can't be shared with it.
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _message.value = "Couldn't open the installer"
             } finally {
                 updateProgress = null
             }
@@ -360,9 +536,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The file to play on the phone. Chromecast always gets HD. */
     fun playbackUrl(gif: Gif): String {
-        val network = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        return gif.videoUrl(library.settings.value.quality, network.isActiveNetworkMetered)
+        return gif.videoUrl(library.settings.value.quality, connectivity().isActiveNetworkMetered)
     }
+
+    private fun connectivity() =
+        getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     fun exportTo(uri: Uri) {
         viewModelScope.launch {
@@ -412,9 +590,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val route = backStack.getOrNull(top) as? Route.Player ?: return
         if (route.feed === feed && route.startIndex != index) {
             backStack[top] = route.copy(startIndex = index)
-            feed.rememberScroll(index, 0)
+            // The grid leaves out hidden and muted clips, so its place for this clip is the
+            // number of clips before it that it still shows.
+            val taste = library.taste.value
+            feed.rememberScroll(feed.items.value.take(index).count { !taste.hidesByRule(it) }, 0)
         }
     }
+
 
     fun onPlayerClosed() {
         playerPosition = null
@@ -431,17 +613,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onClipSkipped(gif: Gif) = library.updateTaste { it.record(gif, Signal.Skipped) }
 
-    /** Swipe right: a like when signed in, otherwise a local save. Either way, it teaches My Mix. */
-    fun keep(gif: Gif, from: Feed, index: Int) {
-        when {
-            session.signedIn.value -> if (gif.id !in _likedIds.value) toggleLike(gif, from, index)
-            else -> {
-                library.updateTaste { it.record(gif, Signal.Liked) }
-                library.addToList(KEPT_LIST, gif)
-            }
-        }
-    }
-
     /** Into a collection, which also counts toward My Mix. */
     fun saveTo(list: String, gif: Gif) {
         val already = library.lists.value[list].orEmpty().any { it.id == gif.id }
@@ -455,11 +626,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val top = backStack.lastIndex
         val route = backStack.getOrNull(top) as? Route.Listing ?: return
         if (route.feed.source is FeedSource.SavedList) backStack[top] = Route.Listing(feeds.create(route.feed.source))
-    }
-
-    /** Swipe left: drops the clip and steers My Mix away from its tags and creator. */
-    fun pass(gif: Gif) {
-        library.updateTaste { it.record(gif, Signal.Passed).copy(hiddenGifs = it.hiddenGifs + gif.id) }
     }
 
     fun togglePinned(tag: String) {
@@ -582,14 +748,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
-        const val KEPT_LIST = "Kept"
         const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
         const val DEV_UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000L
+        /** Far more than any real export: a few thousand clips come to a couple of MB. */
+        const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
         const val CREATOR_ORDER = "latest"
         const val MAX_FOLLOWING_PAGES = 10
         const val SEED_LIKES = 80
         const val MIN_SUGGEST_LENGTH = 2
         const val SUGGEST_DEBOUNCE_MS = 250L
         const val MS_PER_MINUTE = 60_000L
+        const val SIMILAR_TIMEOUT_MS = 4_000L
+        const val FALLBACK_SIMILAR_TAGS = 2
+        const val NEW_CLIPS_EVERY_MS = 10 * 60 * 1000L
+        const val PRELOAD_UNMETERED = 3
+        const val PRELOAD_METERED = 2
+        const val PRELOAD_METERED_BYTES = 1_500_000L
     }
 }

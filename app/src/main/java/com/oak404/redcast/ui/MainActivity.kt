@@ -28,13 +28,19 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.oak404.redcast.auth.LoginActivity
 import kotlinx.coroutines.launch
 
 // AppCompat because the Cast device picker needs a FragmentActivity and an AppCompat theme.
 class MainActivity : AppCompatActivity() {
 
-    private val viewModel: MainViewModel by viewModels()
+    // Built from this activity's own application rather than the default factory's, which keeps
+    // the first application it ever saw; tests start a fresh one for every case.
+    private val viewModel: MainViewModel by viewModels {
+        viewModelFactory { initializer { MainViewModel(application) } }
+    }
     private lateinit var appLock: AppLock
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -94,7 +100,10 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         appLock.onLeftApp()
         if (!isChangingConfigurations) viewModel.onAppHidden()
+        // Android may end the process any time from here, so nothing should still be waiting to save.
+        viewModel.library.flush()
         super.onStop()
+
     }
 }
 
@@ -116,11 +125,12 @@ private fun Root(viewModel: MainViewModel, appLock: AppLock) {
     val route = viewModel.backStack.lastOrNull()
     BackHandler(enabled = route != null) { viewModel.back() }
 
-    when (route) {
+    // The search bar lives on Home, but changing a search can open it from any screen.
+    when (val shown = if (viewModel.searching) null else route) {
         null -> HomeScreen(viewModel, appLock)
-        is Route.Listing -> ListingScreen(viewModel, route.feed)
-        is Route.Creator -> CreatorScreen(viewModel, route)
-        is Route.Player -> PlayerScreen(viewModel, route.feed, route.startIndex)
+        is Route.Listing -> ListingScreen(viewModel, shown.feed)
+        is Route.Creator -> CreatorScreen(viewModel, shown)
+        is Route.Player -> PlayerScreen(viewModel, shown.feed, shown.startIndex)
         Route.Settings -> SettingsScreen(viewModel, appLock)
     }
     UpdateDialog(viewModel)

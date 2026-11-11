@@ -3,6 +3,7 @@ package com.oak404.redcast.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONException
@@ -27,6 +28,10 @@ class Feed(
 
     private val _exhausted = MutableStateFlow(false)
     val exhausted: StateFlow<Boolean> = _exhausted.asStateFlow()
+
+    private val _relatedTags = MutableStateFlow<List<String>>(emptyList())
+    /** Tags that go with this listing, from its first page, for narrowing it down. */
+    val relatedTags: StateFlow<List<String>> = _relatedTags.asStateFlow()
 
     private val mutex = Mutex()
     private var nextPage = 1
@@ -64,11 +69,11 @@ class Feed(
 
     /** Puts [gif] first, for a change made in the app that the listing would only show after a reload. */
     fun prepend(gif: Gif) {
-        if (_items.value.none { it.id == gif.id }) _items.value = listOf(gif) + _items.value
+        _items.update { items -> if (items.none { it.id == gif.id }) listOf(gif) + items else items }
     }
 
     fun remove(gifIds: Set<String>) {
-        if (gifIds.isNotEmpty()) _items.value = _items.value.filterNot { it.id in gifIds }
+        if (gifIds.isNotEmpty()) _items.update { items -> items.filterNot { it.id in gifIds } }
     }
 
     /**
@@ -90,16 +95,28 @@ class Feed(
         _loading.value = true
         _error.value = null
         return try {
-            // A filtered listing may pass over a whole page; look a few further for something.
-            var tries = 0
-            do {
+            // Muted words, or a filtered listing, can pass over a whole page while more remain,
+            // so look a few pages further for something to show.
+            var skipped = 0
+            while (true) {
                 val page = loader(nextPage)
                 nextPage++
-                val known = _items.value.mapTo(HashSet()) { it.id }
-                val added = page.gifs.filter { keep(it) && known.add(it.id) }
-                _items.value += added
-                if (page.gifs.isEmpty() || nextPage > page.pages) _exhausted.value = true
-            } while (added.isEmpty() && !_exhausted.value && ++tries < FILTERED_PAGES)
+                if (_relatedTags.value.isEmpty()) _relatedTags.value = page.relatedTags
+                // prepend and remove can run while a page loads, so add to whatever is there now.
+                var added = 0
+                _items.update { items ->
+                    val known = items.mapTo(HashSet()) { it.id }
+                    val fresh = page.gifs.filter { keep(it) && known.add(it.id) }
+                    added = fresh.size
+                    items + fresh
+                }
+                if (nextPage > page.pages) _exhausted.value = true
+                if (added > 0 || _exhausted.value) break
+                if (++skipped >= MAX_EMPTY_PAGES) {
+                    _exhausted.value = true
+                    break
+                }
+            }
             true
         } catch (t: IOException) {
             _error.value = t
@@ -111,7 +128,9 @@ class Feed(
             _loading.value = false
         }
     }
+
+    private companion object {
+        const val MAX_EMPTY_PAGES = 5
+    }
 }
 
-/** Pages a filtered listing reads at most to find one clip that passes. */
-private const val FILTERED_PAGES = 5

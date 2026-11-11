@@ -32,6 +32,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import com.oak404.redcast.BuildConfig
 import com.oak404.redcast.sync.feedbackReport
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -87,6 +94,9 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
     val export = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri -> uri?.let(viewModel::exportTo) }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importFrom)
+    }
     val open: (String) -> Unit = { url ->
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
@@ -139,11 +149,6 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
                     viewModel.updateSettings { it.copy(quality = choice) }
                 }
                 Toggle(
-                    "Swipe to curate",
-                    "Right keeps a clip and stays on it, left passes and moves on",
-                    settings.swipeToCurate,
-                ) { on -> viewModel.updateSettings { it.copy(swipeToCurate = on) } }
-                Toggle(
                     "Show promoted clips",
                     "Promoted clips help support RedGIFs and are marked in the player",
                     settings.showPromoted,
@@ -166,14 +171,30 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
                 Row("Watch history", "Clips you've opened, newest first") { viewModel.openHistory() }
                 Row("Clear watch history", null, viewModel.library::clearHistory)
                 Row("Clear search history", null, viewModel.library::clearSearches)
-                Row("Export my data", "History, lists and settings as a JSON file") {
+                Row("Export my data", "History, lists, searches and settings as a JSON file") {
                     export.launch("redcast-data.json")
+                }
+                Row("Import data", "Adds lists, history, searches and taste from an export. Settings come from the file.") {
+                    import.launch(arrayOf("application/json", "application/octet-stream", "text/*"))
+                }
+            }
+
+            Section("Muted words") {
+                MuteWordField(viewModel::muteWord)
+                if (taste.mutedWords.isEmpty()) {
+                    Row(
+                        "No muted words",
+                        "Clips with a muted word in a tag or description never show up, in any feed or search",
+                    )
+                }
+                taste.mutedWords.sorted().forEach { word ->
+                    Hidden(word) { viewModel.unmuteWord(word) }
                 }
             }
 
             Section("Hidden") {
                 if (taste.hiddenTags.isEmpty() && taste.hiddenCreators.isEmpty() && taste.hiddenGifs.isEmpty()) {
-                    Row("Nothing hidden", "Hide clips, creators or tags from their menus, or swipe left")
+                    Row("Nothing hidden", "Hide clips, creators or tags from their menus")
                 }
                 taste.hiddenTags.sorted().forEach { tag ->
                     Hidden("Tag: $tag") { viewModel.unhideTag(tag) }
@@ -477,6 +498,30 @@ private fun Toggle(
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         colors = rowColors,
         modifier = Modifier.clickable(enabled = enabled) { onChange(!checked) },
+    )
+}
+
+@Composable
+private fun MuteWordField(onMute: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val submit = {
+        if (text.isNotBlank()) onMute(text)
+        text = ""
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text("Mute a word or phrase") },
+        placeholder = { Text("e.g. gay") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { submit() }),
+        trailingIcon = {
+            IconButton(onClick = submit, enabled = text.isNotBlank()) {
+                Icon(Icons.Default.Add, contentDescription = "Mute")
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
 

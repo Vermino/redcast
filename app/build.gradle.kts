@@ -30,7 +30,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 4
-        versionName = "1.2-toys"
+        versionName = "1.3-toys"
         if (devBuild != null) {
             versionCode = devCodeBase + devBuild
             versionName = "$versionName.$devBuild"
@@ -58,6 +58,8 @@ android {
         compose = true
         buildConfig = true
     }
+    // UI tests run the real app on the JVM under Robolectric, against a fake RedGIFs.
+    testOptions { unitTests { isIncludeAndroidResources = true } }
 }
 
 dependencies {
@@ -85,4 +87,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test:core:1.7.0")
+    testImplementation("org.robolectric:robolectric:4.17")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

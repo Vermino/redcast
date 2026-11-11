@@ -56,7 +56,6 @@ data class Settings(
     val columns: Int = 3,
     val defaultTab: String = "Mix",
     val showPromoted: Boolean = true,
-    val swipeToCurate: Boolean = true,
     val toyMode: ToyMode = ToyMode.Off,
     /** The most the toy is ever sent (1-20); a clip's loudest moment reaches it. */
     val toyCeiling: Int = TOY_DEFAULT_CEILING,
@@ -80,7 +79,6 @@ data class Settings(
         .put("columns", columns)
         .put("defaultTab", defaultTab)
         .put("showPromoted", showPromoted)
-        .put("swipeToCurate", swipeToCurate)
         .put("toyMode", toyMode.name)
         .put("toyCeiling", toyCeiling)
         .put("motionArea", motionArea.name)
@@ -102,7 +100,6 @@ internal fun settingsFrom(json: JSONObject): Settings {
         columns = json.optInt("columns", defaults.columns).coerceIn(2, 4),
         defaultTab = json.optString("defaultTab").ifEmpty { defaults.defaultTab },
         showPromoted = json.optBoolean("showPromoted", defaults.showPromoted),
-        swipeToCurate = json.optBoolean("swipeToCurate", defaults.swipeToCurate),
         toyMode = enumOr(json.optString("toyMode"), defaults.toyMode),
         toyCeiling = json.optInt("toyCeiling", defaults.toyCeiling).coerceIn(1, TOY_MAX_LEVEL),
         motionArea = enumOr(json.optString("motionArea"), defaults.motionArea),
