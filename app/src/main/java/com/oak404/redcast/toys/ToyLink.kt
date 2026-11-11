@@ -94,11 +94,14 @@ class ToyLink(
     /** Set by whoever is driving the toys, to stop when a link drops. */
     var onLinkLost: (() -> Unit)? = null
 
-    private class Link(val address: String, var name: String) {
+    private inner class Link(val address: String, var name: String) {
         var gatt: BluetoothGatt? = null
         var tx: BluetoothGattCharacteristic? = null
-        val writes = ArrayDeque<String>()
-        var busy = false
+        val queue = CommandQueue(scheduler) { command ->
+            val gatt = gatt
+            val out = tx
+            gatt != null && out != null && write(gatt, out, command)
+        }
         var state = "idle"
         var battery: Int? = null
         var toyType = ""
@@ -112,8 +115,20 @@ class ToyLink(
         val connected: Boolean get() = gatt != null && tx != null
     }
 
+    private val scheduler = object : Scheduler {
+        override fun post(delayMs: Long, task: Runnable) {
+            main.postDelayed(task, delayMs)
+        }
+
+        override fun cancel(task: Runnable) {
+            main.removeCallbacks(task)
+        }
+    }
+
     private var scanning = false
     private var watching = false
+    private val endWatch = Runnable { if (watching) stopScan() }
+    private val release = Runnable { disconnect() }
     private val found = LinkedHashMap<String, FoundToy>()
     private val links = LinkedHashMap<String, Link>()
     private val endScan = Runnable { stopScan() }
@@ -219,21 +234,61 @@ class ToyLink(
         publish()
     }
 
-    /** Quietly wait for the remembered toys to switch on, then connect. */
+    /**
+     * Quietly wait for the remembered toys to switch on, then connect. Called wherever a toy is
+     * about to be wanted (the player, the Toys settings) and after a link drops. It gives up after
+     * [WATCH_MS], so a toy left in a drawer doesn't keep the phone scanning; the next call looks again.
+     */
     fun watch() {
+        main.removeCallbacks(release)
         val waiting = rememberedToys().keys.filter { links[it]?.gatt == null }
-        if (waiting.isEmpty() || scanning || !permitted() || !bluetoothOn()) return publish()
+        if (waiting.isEmpty() || !permitted() || !bluetoothOn()) return publish()
+        if (scanning) {
+            // Already looking: keep looking for a while longer.
+            if (watching) {
+                main.removeCallbacks(endWatch)
+                main.postDelayed(endWatch, WATCH_MS)
+            }
+            return publish()
+        }
         val scanner = adapter()?.bluetoothLeScanner ?: return
         watching = true
         scanning = true
         val filters = waiting.map { ScanFilter.Builder().setDeviceAddress(it).build() }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build()
         runCatching { scanner.startScan(filters, settings, scanCallback) }.onFailure { scanning = false }
+        main.removeCallbacks(endWatch)
+        main.postDelayed(endWatch, WATCH_MS)
         publish()
+    }
+
+    /**
+     * The app left the screen. Stop looking for toys now, and let go of the ones held after
+     * [RELEASE_MS] unless the app is back by then ([watch] cancels it), so a toy isn't kept from
+     * its own app, and the phone's Bluetooth isn't kept busy, by a Redcast nobody is looking at.
+     */
+    fun onAppHidden() {
+        if (watching) stopScan()
+        main.removeCallbacks(release)
+        if (links.values.any { it.gatt != null }) main.postDelayed(release, RELEASE_MS)
+    }
+
+    /**
+     * Everything still, right now, skipping the line: for when the app is going down and nothing
+     * queued can be counted on to go out. Best effort; safe to call from any thread.
+     */
+    fun stopNow() {
+        for (link in links.values.toList()) {
+            val gatt = link.gatt ?: continue
+            val out = link.tx ?: continue
+            val model = link.model
+            runCatching { Lovense.commands(model, IntArray(model.motors.size)).forEach { write(gatt, out, it) } }
+        }
     }
 
     private fun stopScan() {
         main.removeCallbacks(endScan)
+        main.removeCallbacks(endWatch)
         if (scanning) runCatching { adapter()?.bluetoothLeScanner?.stopScan(scanCallback) }
         scanning = false
         watching = false
@@ -293,6 +348,7 @@ class ToyLink(
 
     /** Stop and let go of every toy, but keep them remembered. */
     fun disconnect() {
+        main.removeCallbacks(release)
         links.values.toList().forEach { disconnectOne(it) }
         publish()
     }
@@ -305,8 +361,7 @@ class ToyLink(
         val model = link.model
         link.gatt = null
         link.tx = null
-        link.writes.clear()
-        link.busy = false
+        link.queue.clear()
         link.levels = IntArray(0)
         if (gatt != null) {
             // Stop first, and give the stop a moment to reach the toy.
@@ -332,8 +387,7 @@ class ToyLink(
                     val wasOn = link.connected
                     link.gatt = null
                     link.tx = null
-                    link.writes.clear()
-                    link.busy = false
+                    link.queue.clear()
                     link.levels = IntArray(0)
                     main.removeCallbacks(link.poll)
                     link.state = "lost"
@@ -362,11 +416,10 @@ class ToyLink(
                     return@post
                 }
                 link.tx = out
-                link.busy = false
+                link.queue.clear()
                 if (back != null) {
                     runCatching { gatt.setCharacteristicNotification(back, true) }
                     back.getDescriptor(CCCD)?.let { descriptor ->
-                        link.busy = true
                         val ok = runCatching {
                             if (Build.VERSION.SDK_INT >= 33) {
                                 gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
@@ -377,7 +430,8 @@ class ToyLink(
                                 gatt.writeDescriptor(descriptor)
                             }
                         }.getOrDefault(false)
-                        if (!ok) link.busy = false
+                        // Writes wait for the descriptor to be set (or for the queue to give up on it).
+                        if (ok) link.queue.hold()
                     }
                 }
                 link.state = "connected"
@@ -392,11 +446,11 @@ class ToyLink(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            main.post { linkOf(gatt)?.let { next(it) } }
+            main.post { linkOf(gatt)?.queue?.written() }
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            main.post { linkOf(gatt)?.let { next(it) } }
+            main.post { linkOf(gatt)?.queue?.written() }
         }
 
         @Deprecated("Android 12 and older")
@@ -433,23 +487,8 @@ class ToyLink(
 
     // ---- Commands ---------------------------------------------------------------
 
-    private fun send(link: Link, command: String) {
-        if (command.contains(':')) {
-            val key = Lovense.slot(command)
-            link.writes.removeAll { it.contains(':') && Lovense.slot(it) == key }
-        }
-        link.writes.addLast(command)
-        if (!link.busy) next(link)
-    }
-
-    private fun next(link: Link) {
-        link.busy = false
-        val gatt = link.gatt ?: return
-        val out = link.tx ?: return
-        val command = link.writes.removeFirstOrNull() ?: return
-        link.busy = write(gatt, out, command)
-        if (!link.busy) next(link)
-    }
+    /** [urgent] for a stop: it goes ahead of anything else waiting. */
+    private fun send(link: Link, command: String, urgent: Boolean = false) = link.queue.send(command, urgent)
 
     private fun write(gatt: BluetoothGatt, out: BluetoothGattCharacteristic, command: String): Boolean {
         val bytes = command.toByteArray()
@@ -517,8 +556,9 @@ class ToyLink(
         val top = ceiling().coerceIn(0, Lovense.MAX_LEVEL)
         val next = IntArray(model.motors.size) { requested.getOrElse(it) { 0 }.coerceIn(0, top) }
         val before = if (link.levels.size == next.size) Lovense.commands(model, link.levels) else emptyList()
+        val stop = next.all { it == 0 }
         Lovense.commands(model, next).forEachIndexed { index, command ->
-            if (force || before.getOrNull(index) != command) send(link, command)
+            if (force || before.getOrNull(index) != command) send(link, command, urgent = stop)
         }
         link.levels = next
     }
@@ -528,6 +568,11 @@ class ToyLink(
         private const val PREFS = "toys"
         private const val KEY_TOYS = "toys"
         private const val SCAN_MS = 12_000L
+        /** How long a quiet watch for remembered toys runs before giving up. */
+        private const val WATCH_MS = 120_000L
+        /** How long the toys are held after the app leaves the screen. */
+        private const val RELEASE_MS = 60_000L
+
         private const val POLL_MS = 5_000L
         /** Battery every minute while connected. */
         private const val BATTERY_EVERY = 12

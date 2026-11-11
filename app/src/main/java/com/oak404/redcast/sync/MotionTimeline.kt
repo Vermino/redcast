@@ -92,6 +92,10 @@ class MotionTimeline(
         const val DRIFT_STEPS = 40
         /** A stroke smaller than this (in profile bins) is jitter, not a stroke. */
         const val MIN_SWING = 0.6f
+        /** Under this share of the clip's usual full swing, the stroking has stopped. */
+        const val REST_SWING = 0.15f
+        const val REST_SPAN = 0.15f
+
 
         /**
          * Build a timeline from motion [energy] measured at [timesMs] (rising)
@@ -119,10 +123,13 @@ class MotionTimeline(
             val strokes = strokes(timesMs, slideY, slideX, steps)
             if (strokes != null) {
                 // One pulse per stroke, peaking at one end of it, and harder the busier the scene.
-                val (stroke, period) = strokes
+                // Where the stroking stops (a pause, a change of position) the toy rests: without
+                // [Strokes.going] a still picture sits mid-stroke and would buzz through the pause.
+                val period = strokes.period
                 val envelope = movingAverage(normal, (period * 2).coerceIn(10, 40))
                 val levels = FloatArray(steps) {
-                    ((0.4f + 0.6f * envelope[it]) * (0.25f + 0.75f * stroke[it])).coerceIn(0f, 1f)
+                    (strokes.going[it] * (0.4f + 0.6f * envelope[it]) * (0.25f + 0.75f * strokes.position[it]))
+                        .coerceIn(0f, 1f)
                 }
                 return MotionTimeline(levels, (60_000f / (period * STEP_MS)).roundToInt())
             }
@@ -140,11 +147,18 @@ class MotionTimeline(
         }
 
         /**
-         * The stroke position (0-1) at every step and its period in steps,
-         * from whichever direction the picture slides back and forth most
+         * A clip's strokes: [position] (0-1) at every step, the [period] in steps, and [going]
+         * (0-1), how much the picture is actually stroking around each step. [going] is the
+         * swing within a stroke either side, against the clip's usual full swing: nothing under
+         * [REST_SWING] of it, all there by [REST_SWING] + [REST_SPAN].
+         */
+        internal class Strokes(val position: FloatArray, val period: Int, val going: FloatArray)
+
+        /**
+         * The strokes from whichever direction the picture slides back and forth most
          * regularly; null when neither has a steady rhythm.
          */
-        internal fun strokes(timesMs: LongArray, slideY: FloatArray?, slideX: FloatArray?, steps: Int): Pair<FloatArray, Int>? {
+        internal fun strokes(timesMs: LongArray, slideY: FloatArray?, slideX: FloatArray?, steps: Int): Strokes? {
             val candidates = listOfNotNull(slideY, slideX).filter { it.size == timesMs.size && it.size >= 2 }
             var best: Triple<FloatArray, Int, Float>? = null
             for (slide in candidates) {
@@ -162,7 +176,22 @@ class MotionTimeline(
             val high = percentile(swing, 0.95f)
             if (high - low < MIN_SWING) return null
             val smooth = movingAverage(swing, (period / 6).coerceIn(1, 3))
-            return FloatArray(steps) { ((smooth[it] - low) / (high - low)).coerceIn(0f, 1f) } to period
+            val span = high - low
+            val going = FloatArray(steps) { i ->
+                var least = Float.MAX_VALUE
+                var most = -Float.MAX_VALUE
+                for (k in maxOf(0, i - period)..minOf(steps - 1, i + period)) {
+                    if (smooth[k] < least) least = smooth[k]
+                    if (smooth[k] > most) most = smooth[k]
+                }
+                (((most - least) / span - REST_SWING) / REST_SPAN).coerceIn(0f, 1f)
+            }
+            return Strokes(
+                FloatArray(steps) { ((smooth[it] - low) / span).coerceIn(0f, 1f) },
+                period,
+                // Eased over half a stroke, so the toy fades out of and into a pause rather than cutting.
+                movingAverage(going, (period / 2).coerceAtLeast(2)),
+            )
         }
 
         /** Linear interpolation onto one value per step. */

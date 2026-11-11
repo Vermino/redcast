@@ -350,7 +350,13 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         // Playback starts the clip over, to feel the whole track through.
         if (trainMode == TrainMode.Review && !casting) player.seekTo(0L)
     }
+    // A remembered toy should be there when the player is: look for it on the way in and each
+    // time the app comes back, not only after a visit to Settings.
+    LaunchedEffect(toyMode, lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
+        if (toyMode != ToyMode.Off && lifecycleState.isAtLeast(Lifecycle.State.STARTED)) viewModel.toys.watch()
+    }
     var lastCasting by remember { mutableStateOf(casting) }
+
     LaunchedEffect(casting, lifecycleState) {
         toySync.remote = casting
         if (casting != lastCasting || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) toySync.reset()

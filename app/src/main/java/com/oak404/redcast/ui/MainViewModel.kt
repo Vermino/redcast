@@ -455,7 +455,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A dev build that is ready goes in while Redcast is out of sight, unless it's casting. */
     fun onAppHidden() {
+        toys.onAppHidden()
         val file = updateReady ?: return
+
         if (!app.updates.isDev || cast.deviceName.value != null || !installer.canUpdateSilently()) return
         install(file)
     }

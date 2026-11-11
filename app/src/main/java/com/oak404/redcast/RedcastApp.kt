@@ -52,7 +52,20 @@ class RedcastApp : Application() {
         }
     }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
-    val toys by lazy { ToyLink(this, { library.settings.value.toyCeiling }, { library.settings.value.toyPrefs }) }
+    private val toyLink = lazy { ToyLink(this, { library.settings.value.toyCeiling }, { library.settings.value.toyPrefs }) }
+    val toys by toyLink
+
+    override fun onCreate() {
+        super.onCreate()
+        // A toy holds its last level until told otherwise, and every timer that would stop it
+        // lives in this process. If the app is going down, send the stop first.
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (toyLink.isInitialized()) runCatching { toys.stopNow() }
+            before?.uncaughtException(thread, error)
+        }
+    }
+
     val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }
     val clipNotes by lazy {
         ClipNotes { runCatching { assets.open(ClipNotes.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }

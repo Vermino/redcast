@@ -134,7 +134,31 @@ class SyncTest {
     }
 
     @Test
+    fun aPauseInTheStrokingRests() {
+        // Ten seconds of strokes, a five-second pause with the picture nearly still, then strokes again.
+        fun stroking(t: Long) = t < 10_000 || t >= 15_000
+        val (times, energy) = sampled(25_000) { t ->
+            if (stroking(t)) (8 + 6 * abs(cos(2 * PI * t / 800.0))).toFloat() else 1f + 0.2f * ((t / 66) % 2)
+        }
+        val slide = FloatArray(times.size) { i ->
+            val t0 = if (i == 0) 0L else times[i - 1]
+            // A little jitter through the pause: the picture is never perfectly still.
+            if (stroking(times[i])) (4 * (sin(2 * PI * times[i] / 800.0) - sin(2 * PI * t0 / 800.0))).toFloat()
+            else 0.05f * (if (i % 2 == 0) 1 else -1)
+        }
+        val timeline = MotionTimeline.build(times, energy, 25_000, slideY = slide, slideX = FloatArray(times.size))
+        assertNotNull(timeline.bpm)
+        // Still through the middle of the pause: under the governor's dead zone, so the toy is sent 0.
+        val pause = (11_500L..13_500L step 50).maxOf { timeline.intensityAt(it) }
+        assertTrue("pause peaks at $pause", pause < 0.06f)
+        // And it still pulses hard either side.
+        assertTrue((4_000L..8_000L step 50).maxOf { timeline.intensityAt(it) } > 0.7f)
+        assertTrue((17_000L..22_000L step 50).maxOf { timeline.intensityAt(it) } > 0.7f)
+    }
+
+    @Test
     fun noSteadySlideFallsBackToHowMuchMoves() {
+
         val (times, energy) = sampled(20_000) { t -> if (t < 10_000) 1f else 20f }
         val still = FloatArray(times.size)
         val timeline = MotionTimeline.build(times, energy, 20_000, slideY = still, slideX = still)
