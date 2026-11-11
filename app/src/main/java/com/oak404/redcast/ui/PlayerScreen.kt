@@ -137,7 +137,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val app = RedcastApp.get(context)
     val tap = remember { AudioTap() }
     val player = remember { app.createPlayer(tap) }
-    val toySync = remember { ToySync(viewModel.toys, app.motion, app.prepared, viewModel.library.settings, scope, app.trained) }
+    val toySync = remember { ToySync(viewModel.toys, app.motion, app.prepared, viewModel.library.settings, scope, app.trained, app.timelines) }
     // Train mode (dev builds): the toy follows the finger, and what it does is recorded for the
     // clip; then played back, the toy follows what was recorded, to check it before it's sent.
     var trainMode by remember { mutableStateOf(TrainMode.Off) }

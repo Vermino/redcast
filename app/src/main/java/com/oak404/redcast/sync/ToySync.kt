@@ -15,6 +15,9 @@ import com.oak404.redcast.toys.ToyMix
 import com.oak404.redcast.toys.Signals
 import com.oak404.redcast.toys.ToyRun
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +77,8 @@ class ToySync(
     private val settings: StateFlow<Settings>,
     private val scope: CoroutineScope,
     private val trained: TrainedTracks? = null,
+    /** Timelines read before, on disk; null keeps them in memory only. */
+    private val store: TimelineStore? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val scheduler = object : Scheduler {
@@ -218,17 +223,22 @@ class ToySync(
             return publish()
         }
         val timeline = timelines[key(gif)]
+        // A level takes a moment to be felt (the gap between sends, Bluetooth, the motor getting
+        // up to speed), so the toy is sent what the clip will be doing by then. A track is read
+        // that far ahead; the sound, which is decoded ahead of the speaker, is read less far back.
+        val lead = leadMs(settings.value, remote)
+        val ahead = positionMs + lead
         val intensity = when (sourceFor(gif)) {
             SyncSource.Finger -> manual
-            SyncSource.Trained -> trained?.get(gif.id)?.timeline()?.intensityAt(positionMs)
-            SyncSource.Prepared -> prepared[gif.id]?.intensityAt(positionMs)
-            SyncSource.Sound -> tap.intensityAt()
+            SyncSource.Trained -> trained?.get(gif.id)?.timeline()?.intensityAt(ahead)
+            SyncSource.Prepared -> prepared[gif.id]?.intensityAt(ahead)
+            SyncSource.Sound -> tap.intensityAt(leadMs = lead)
             else -> when {
-            timeline != null -> timeline.intensityAt(positionMs)
-            // Motion isn't read yet: a clip with sound follows that meanwhile (not when casting:
-            // the phone isn't playing it).
-            gif.hasAudio && !remote -> tap.intensityAt()
-            else -> null
+                timeline != null -> timeline.intensityAt(ahead)
+                // Motion isn't read yet: a clip with sound follows that meanwhile (not when casting:
+                // the phone isn't playing it).
+                gif.hasAudio && !remote -> tap.intensityAt(leadMs = lead)
+                else -> null
             }
         }
         this.intensity = intensity
@@ -256,7 +266,9 @@ class ToySync(
         if (key in timelines || key in failed || reading[key]?.isActive == true) return
         reading[key] = scope.launch {
             try {
-                decoder.withLock { timelines[key] = analyzer.analyze(url, settings.value.motionArea) }
+                val kept = store?.let { withContext(Dispatchers.IO) { it.read(key) } }
+                timelines[key] = kept ?: decoder.withLock { analyzer.analyze(url, settings.value.motionArea) }
+                    .also { fresh -> store?.let { withContext(Dispatchers.IO) { it.write(key, fresh) } } }
             } catch (_: IOException) {
                 failed += key
             } finally {
@@ -297,6 +309,10 @@ class ToySync(
 
     companion object {
         const val TICK_MS = 50L
+
+        /** How far ahead of the picture the toy is sent, on the phone or while casting. */
+        fun leadMs(settings: Settings, casting: Boolean): Long =
+            (if (casting) settings.toyCastLeadMs else settings.toyLeadMs).toLong()
         /** A trained track the toy follows once this much of the clip is pressed out. */
         const val TRAINED_ENOUGH = 0.5f
         private const val KEEP_TIMELINES = 8

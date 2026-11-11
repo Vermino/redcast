@@ -31,6 +31,10 @@ import com.oak404.redcast.sync.MotionAnalyzer
 import com.oak404.redcast.sync.PreparedTracks
 import com.oak404.redcast.sync.ToyFeedback
 import com.oak404.redcast.toys.ToyLink
+import com.oak404.redcast.sync.TimelineStore
+import android.net.Uri
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
 import kotlinx.coroutines.MainScope
 import okhttp3.OkHttpClient
 import java.io.File
@@ -66,7 +70,17 @@ class RedcastApp : Application() {
         }
     }
 
-    val motion by lazy { MotionAnalyzer(http, File(cacheDir, "motion")) }
+    @get:OptIn(UnstableApi::class)
+    val motion by lazy {
+        // Through the player's cache: a clip already fetched to play isn't fetched again to read.
+        val sources = CacheDataSource.Factory()
+            .setCache(videoCache)
+            .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(http))
+        MotionAnalyzer(http, File(cacheDir, "motion")) { url ->
+            DataSourceInputStream(sources.createDataSource(), DataSpec(Uri.parse(url)))
+        }
+    }
+    val timelines by lazy { TimelineStore(File(cacheDir, "timelines")) }
     val clipNotes by lazy {
         ClipNotes { runCatching { assets.open(ClipNotes.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
     }

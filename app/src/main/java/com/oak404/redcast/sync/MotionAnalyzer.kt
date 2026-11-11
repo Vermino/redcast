@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -23,7 +24,15 @@ import kotlin.coroutines.coroutineContext
  * measures how much changes between each and the last ([motionEnergy]).
  * RedGIFs clips are a minute at most, so this takes a few seconds.
  */
-class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) {
+class MotionAnalyzer(
+    private val http: OkHttpClient,
+    private val workDir: File,
+    /**
+     * Opens a clip's bytes, if given: the app reads through the player's disk cache, so a clip
+     * the player already has (or will want) isn't fetched twice. Without it, straight from [http].
+     */
+    private val open: ((String) -> InputStream)? = null,
+) {
 
     /** The clip at [url] as a [MotionTimeline], or an [IOException]. */
     suspend fun analyze(url: String, area: MotionArea): MotionTimeline = withContext(Dispatchers.IO) {
@@ -42,6 +51,22 @@ class MotionAnalyzer(private val http: OkHttpClient, private val workDir: File) 
     }
 
     private fun download(url: String, file: File) {
+        if (open != null) {
+            open.invoke(url).use { input ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_BYTES) throw IOException("Clip too large to read")
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            return
+        }
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Couldn't fetch the clip (${response.code})")
             val body = response.body ?: throw IOException("Empty clip")

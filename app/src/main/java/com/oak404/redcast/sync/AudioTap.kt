@@ -94,9 +94,14 @@ class AudioTap : TeeAudioProcessor.AudioBufferSink {
         }
     }
 
-    /** The intensity of the sound heard at [now], or null if none came through around then. */
-    fun intensityAt(now: Long = SystemClock.elapsedRealtime()): Float? = synchronized(this) {
-        val target = now - LATENCY_MS
+    /**
+     * The intensity of the sound heard at [now], or null if none came through around then.
+     * [leadMs] reads that much less far back, to send the toy what is about to be heard; it can
+     * only reach as far as what has been decoded, so at most [LATENCY_MS].
+     */
+    fun intensityAt(now: Long = SystemClock.elapsedRealtime(), leadMs: Long = 0): Float? = synchronized(this) {
+        val target = now - (LATENCY_MS - leadMs).coerceIn(0, LATENCY_MS)
+
         var best: Float? = null
         for (i in 0 until count) {
             val index = (head - 1 - i + HISTORY) % HISTORY

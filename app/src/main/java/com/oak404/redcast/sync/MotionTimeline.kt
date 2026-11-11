@@ -81,6 +81,8 @@ class MotionTimeline(
 
     companion object {
         const val STEP_MS = 50L
+        /** Goes up whenever a clip would be read differently, so timelines kept on disk are read again. */
+        const val READER_VERSION = 2
         /** Rhythms looked for: a motion every 0.3 s (200 a minute) to every 2.5 s (24 a minute). */
         const val MIN_PERIOD_MS = 300L
         const val MAX_PERIOD_MS = 2_500L

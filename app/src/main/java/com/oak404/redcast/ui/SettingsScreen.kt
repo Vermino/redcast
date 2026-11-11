@@ -76,6 +76,10 @@ import com.oak404.redcast.data.FeedLayout
 import com.oak404.redcast.data.MotionArea
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.TOY_DEFAULT_CEILING
+import com.oak404.redcast.data.TOY_DEFAULT_LEAD_MS
+import com.oak404.redcast.data.TOY_LEAD_STEP_MS
+import com.oak404.redcast.data.TOY_MAX_LEAD_MS
+import kotlin.math.roundToInt
 import com.oak404.redcast.data.TOY_MAX_LEVEL
 import com.oak404.redcast.data.ToyMode
 import com.oak404.redcast.data.ToyResponse
@@ -376,6 +380,18 @@ private fun ToysSection(viewModel: MainViewModel, settings: Settings) {
                 settings.toyPrepared,
             ) { on -> viewModel.updateSettings { it.copy(toyPrepared = on) } }
         }
+        if (settings.toyMode != ToyMode.Off) {
+            LeadSlider(
+                "Timing",
+                "If the toy lands after what you see, move this up; if it comes early, down.",
+                settings.toyLeadMs,
+            ) { value -> viewModel.updateSettings { it.copy(toyLeadMs = value) } }
+            LeadSlider(
+                "Timing while casting",
+                "The TV shows the picture a little late, so this usually wants to be lower.",
+                settings.toyCastLeadMs,
+            ) { value -> viewModel.updateSettings { it.copy(toyCastLeadMs = value) } }
+        }
         if (viewModel.devUpdates) ToyDevSettings(viewModel, settings)
         CeilingSlider(settings.toyCeiling) { value -> viewModel.updateSettings { it.copy(toyCeiling = value) } }
         if (Links.LOVENSE_AFFILIATE.isNotEmpty()) {
@@ -425,8 +441,27 @@ private fun signal(rssi: Int): String = when {
     else -> "weak signal, bring it closer"
 }
 
+/** How far ahead of the picture the toy is sent, in steps of [TOY_LEAD_STEP_MS]. */
+@Composable
+private fun LeadSlider(title: String, note: String, leadMs: Int, onChange: (Int) -> Unit) {
+    var dragging by remember(leadMs) { mutableFloatStateOf(leadMs.toFloat()) }
+    fun snapped() = (dragging / TOY_LEAD_STEP_MS).roundToInt() * TOY_LEAD_STEP_MS
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("$title: ${snapped()} ms ahead" + if (snapped() == TOY_DEFAULT_LEAD_MS) " (usual)" else "")
+        Text(note, style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = dragging,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { onChange(snapped()) },
+            valueRange = 0f..TOY_MAX_LEAD_MS.toFloat(),
+            steps = TOY_MAX_LEAD_MS / TOY_LEAD_STEP_MS - 1,
+        )
+    }
+}
+
 @Composable
 private fun CeilingSlider(ceiling: Int, onChange: (Int) -> Unit) {
+
     // Follows the thumb while dragging and saves once it's let go.
     var dragging by remember(ceiling) { mutableFloatStateOf(ceiling.toFloat()) }
     val shown = dragging.toInt()

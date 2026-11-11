@@ -49,6 +49,15 @@ enum class MotionArea(val label: String) {
 const val TOY_MAX_LEVEL = 20
 const val TOY_DEFAULT_CEILING = 10
 
+/**
+ * How far ahead of the picture the toy is sent, so a level is felt when it's seen rather than
+ * after it: up to 100 ms waiting for the next send, then Bluetooth and the motor getting up to
+ * speed. An estimate until it's measured on real toys; Settings â†’ Toys â†’ Timing moves it.
+ */
+const val TOY_DEFAULT_LEAD_MS = 150
+const val TOY_MAX_LEAD_MS = 600
+const val TOY_LEAD_STEP_MS = 25
+
 data class Settings(
     val theme: AppTheme = AppTheme.System,
     val quality: VideoQuality = VideoQuality.Auto,
@@ -67,6 +76,10 @@ data class Settings(
     val toyDev: Boolean = false,
     /** With the toy on, the player only shows clips at least this long (0: any). */
     val toyMinClipSec: Int = 0,
+    /** The toy runs this far ahead of the clip on the phone, in ms. */
+    val toyLeadMs: Int = TOY_DEFAULT_LEAD_MS,
+    /** The same while casting, where the TV adds its own delay to the picture. */
+    val toyCastLeadMs: Int = TOY_DEFAULT_LEAD_MS,
     /** How each paired toy plays, by its Bluetooth address. */
     val toyPrefs: Map<String, ToyPref> = emptyMap(),
     val listDiscovery: Boolean = true,
@@ -86,6 +99,8 @@ data class Settings(
         .put("toyPrepared", toyPrepared)
         .put("toyDev", toyDev)
         .put("toyMinClipSec", toyMinClipSec)
+        .put("toyLeadMs", toyLeadMs)
+        .put("toyCastLeadMs", toyCastLeadMs)
         .put("toyPrefs", JSONObject().also { all -> toyPrefs.forEach { (address, pref) -> all.put(address, pref.toJson()) } })
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
@@ -107,6 +122,9 @@ internal fun settingsFrom(json: JSONObject): Settings {
         toyPrepared = json.optBoolean("toyPrepared", defaults.toyPrepared),
         toyDev = json.optBoolean("toyDev", defaults.toyDev),
         toyMinClipSec = json.optInt("toyMinClipSec", defaults.toyMinClipSec).takeIf { it in TOY_CLIP_LENGTHS } ?: 0,
+        toyLeadMs = json.optInt("toyLeadMs", defaults.toyLeadMs).coerceIn(0, TOY_MAX_LEAD_MS),
+        toyCastLeadMs = json.optInt("toyCastLeadMs", defaults.toyCastLeadMs).coerceIn(0, TOY_MAX_LEAD_MS),
+
         toyPrefs = json.optJSONObject("toyPrefs")?.let { all ->
             all.keys().asSequence().mapNotNull { address -> all.optJSONObject(address)?.let { address to ToyPref.from(it) } }.toMap()
         }.orEmpty(),
