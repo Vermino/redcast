@@ -38,6 +38,32 @@ busy the scene is; otherwise it falls back to blending short motion energy
 with a slower envelope. The player reads it at its own position, so it stays in step
 through seeks and loops. The current and next clip are read ahead.
 
+Where the stroking stops, the toy rests. A still picture sits in the middle of
+the stroke range, so without a check it buzzed through every pause at a
+quarter strength or more. `Strokes.going` compares the swing within a stroke
+either side of each moment with the clip's usual full swing: under 15% of it
+is nothing, 30% is all there, eased over half a stroke. This is checked on
+made-up strokes with a pause (`SyncTest.aPauseInTheStrokingRests`), not yet
+on real clips or by feel.
+
+A clip's timeline is kept on disk once read (`TimelineStore`: a level a byte,
+about a kilobyte a clip, the 500 most recent), so a clip that comes round
+again isn't fetched and decoded again. `MotionTimeline.READER_VERSION` goes
+up whenever a clip would be read differently, which leaves the old files
+unread. The reader fetches through the player's disk cache, so a clip the
+player already has in SD isn't downloaded twice.
+
+## Timing
+
+A level takes a moment to be felt: up to 100 ms waiting for the next send,
+then Bluetooth and the motor getting up to speed. So the toy is sent what the
+clip will be doing a little later (`ToySync.leadMs`): tracks and motion
+timelines are read that far ahead of the player's position, and the sound,
+which is decoded about 200 ms before it's heard, is read that much less far
+back. The lead is 150 ms unless changed, an estimate that hasn't been
+measured on a toy yet. Settings â†’ Toys â†’ **Timing** moves it (0-600 ms), with
+a separate **Timing while casting**, where the TV shows the picture late.
+
 In Sound mode a clip without sound (the API's `hasAudio`) uses motion. In
 Motion mode a clip with sound follows its sound until its motion is read.
 
@@ -134,6 +160,39 @@ wrong:
 
 It takes about 8 s a clip on a laptop CPU. Some mobile files leave the sound
 out, so it fetches the full file for sound when the API says there is some.
+
+### Which end of the stroke is the hit
+
+The builder slides the stroke position against the sound's slaps and takes
+the offset and the end (top or bottom of the stroke) that line up best. It
+used to look up to 0.3 s either way. But a stroke lines up with its slaps
+just as well the other way up half a stroke later, so at over 100 strokes a
+minute both answers were inside the search and whichever scored a hair higher
+won, sometimes half a stroke out. The search now reaches a quarter of a
+stroke at most (and never wraps the end of the clip round to its start). On
+the three clips in `~/redcast-training/clips` this changes one:
+actualnavajowhitehydra, at 150 a minute, where the old search had settled
+0.25 s out, more than half its 0.4 s stroke. Its slaps barely line up with
+its strokes either way (0.06-0.08), so this may or may not be what the
+"off-beat" notes on it were about. The bundled tracks have **not** been
+rebuilt with this: that needs the 50 clips read again and a feel test.
+
+### Scoring against trained tracks
+
+`score_feedback.py` only says whether a retune moved labelled moments the
+right way from where they were. `tools/vibetracks/score_trained.py` scores a
+tracks file on its own against hand-trained tracks (from `trained.json` or
+the ` ```trained` blocks in feedback issues): per clip, the lag at which the
+hand fits best, how alike the shapes are (corr), the mean gap in levels of 10
+(mae), and how often the track is still where the person was (rest) and going
+where they were (go). Give it two tracks files to see the change between
+them. `python -m unittest tools/vibetracks/test_score_trained.py` checks it.
+
+There is too little trained yet to tune by: on 2026-11-10 the training folder
+held two takes covering 9 seconds between them. Once there are whole clips
+pressed out, the plan is to split them into clips to tune on and clips to
+check on, fit the builder's constants to the first with this score, and only
+keep a change that also scores better on the second.
 
 Checked on synthetic clips (a textured block stroking at 45-150 a minute
 over a smoothly panning, noisy background, at 24, 25 and 30 fps): it finds
@@ -260,6 +319,23 @@ from (`toys/`):
   phone then, so clips without a prepared track follow motion instead.
 - A toy is sent 0 when it connects and before the phone lets go of it.
 - Levels go out at most every 100 ms and only when they change.
+- A stop can't be held up behind other writes. Each toy's commands go through
+  a `CommandQueue`: a stop goes to the front, and if Android never reports a
+  write as done the queue moves on after 400 ms instead of waiting for ever.
+- If the app crashes, every toy is sent a stop on the way down. This is best
+  effort: a toy holds its last level until told otherwise, and if Android
+  kills the process outright there is nothing left to send it.
+
+## Finding and holding toys
+
+The player looks for the remembered toys when it opens with a toy mode on,
+and again each time the app comes back to the screen, so a toy switched on
+after the app started connects without a visit to Settings. The quiet watch
+gives up after two minutes; the next visit looks again. When the app leaves
+the screen the watch stops at once, and toys still held are let go after a
+minute unless the app is back by then, so a toy isn't kept from its own app
+by a Redcast nobody is looking at.
+
 
 ## Limits
 

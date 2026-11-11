@@ -374,6 +374,22 @@ GOING = 0.07
 GOING_SPAN = 0.05
 
 
+def shifted(values, steps):
+    """[values] moved [steps] later (earlier when negative), holding the end
+    value at the edge it leaves. np.roll would bring the clip's last moments
+    round to its start."""
+    if steps == 0:
+        return values
+    out = np.empty_like(values)
+    if steps > 0:
+        out[:steps] = values[0]
+        out[steps:] = values[:-steps]
+    else:
+        out[steps:] = values[-1]
+        out[:steps] = values[-steps:]
+    return out
+
+
 def smooth(values, rise_s, fall_s):
     out = np.zeros_like(values)
     level = 0.0
@@ -513,9 +529,16 @@ def fuse(signals, duration, debug=None):
         onset = normalise(to_steps(flux, 100, steps, STEP_S), 50, 99)
         # Which end of the stroke is the hit, and how far the picture runs
         # from the sound: the end and offset the slaps line up with best.
+        # The offset is looked for within a quarter of a stroke at most. A
+        # stroke lines up with its slaps just as well the other way up half a
+        # stroke later, so searching further than that can't tell the two ends
+        # apart: at over 100 strokes a minute both fell inside the old 0.3 s
+        # search, and whichever scored a hair higher won, half a stroke out.
+        reach_s = min(0.3, float(np.median(periods)) / 4) if periods else 0.3
+        reach = max(1, int(round(reach_s / STEP_S)))
         best = 0.0
-        for lag in range(-int(0.3 / STEP_S), int(0.3 / STEP_S) + 1):
-            moved = np.roll(pos, lag)
+        for lag in range(-reach, reach + 1):
+            moved = shifted(pos, lag)
             corr = float(np.corrcoef(moved, onset)[0, 1]) if np.std(moved) > 0 else 0.0
             if abs(corr) > abs(best):
                 best, shift = corr, lag
@@ -523,13 +546,15 @@ def fuse(signals, duration, debug=None):
         audio_strength, audio_lag = autocorr_peak(onset, int(MIN_PERIOD_S / STEP_S), int(MAX_PERIOD_S / STEP_S))
         audio_conf = float(np.clip((audio_strength - 0.15) / 0.35, 0, 1))
         report.update(audio=True, hit_corr=round(abs(best), 3), offset_s=round(shift * STEP_S, 2),
+                      hit_end="high" if sign > 0 else "low",
                       audio_rhythm=round(audio_strength, 3),
+
                       audio_period_s=round(audio_lag * STEP_S, 3) if audio_lag else None)
     else:
         report.update(audio=False)
 
     drive = strength(hard, locked, hard_all)
-    hit = np.clip((1 + sign * np.roll(pos, shift)) / 2, 0, 1)
+    hit = np.clip((1 + sign * shifted(pos, shift)) / 2, 0, 1)
     # A locked stroke swings fully every time: each stroke runs from its own
     # low to its own high, not to the loudest of the last few seconds.
     period_steps = (float(np.median(periods)) if periods else 0.5) / STEP_S
