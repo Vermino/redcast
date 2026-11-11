@@ -127,11 +127,12 @@ private fun Root(viewModel: MainViewModel, appLock: AppLock) {
 
     // The search bar lives on Home, but changing a search can open it from any screen.
     when (val shown = if (viewModel.searching) null else route) {
-        null -> HomeScreen(viewModel, appLock)
+        null -> HomeScreen(viewModel)
         is Route.Listing -> ListingScreen(viewModel, shown.feed)
         is Route.Creator -> CreatorScreen(viewModel, shown)
         is Route.Player -> PlayerScreen(viewModel, shown.feed, shown.startIndex)
-        Route.Settings -> SettingsScreen(viewModel, appLock)
+        Route.Following -> FollowingScreen(viewModel)
+        is Route.Settings -> SettingsScreen(viewModel, appLock, shown.page)
     }
     UpdateDialog(viewModel)
 }

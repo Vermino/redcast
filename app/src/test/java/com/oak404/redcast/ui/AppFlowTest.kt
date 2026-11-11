@@ -77,20 +77,105 @@ class AppFlowTest {
 
         waitFor { fake.searchesFor("Blonde", "Beach").isNotEmpty() }
         waitForText("Blonde + Beach")
-        compose.onNodeWithContentDescription("Save to Searches").performClick()
+        compose.onNodeWithText("Save search").performClick()
         assertEquals(
             listOf(SearchQuery(tags = listOf("Blonde", "Beach"))),
             app.library.savedSearches.value.map { it.query },
         )
 
-        // A clip posted after saving counts as new on the Searches tab.
+        // A clip posted after saving counts as new in the Library, and on its place in the bottom bar.
         fake.clips = fake.clips + FakeRedgifs.Clip("cliplater", "user9", listOf("Blonde", "Beach"), FakeRedgifs.NOW + 5000)
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithText("Searches").performClick()
+        compose.onNodeWithText("Library", substring = true).performClick()
         waitForText("new", substring = true)
         compose.onNodeWithText("Blonde + Beach").assertExists()
-        compose.onNodeWithText("Searches", substring = true).assertExists()
+        compose.onNodeWithText("Library · ", substring = true).assertExists()
     }
+
+    @Test
+    fun theHeaderIsTheSameOnEveryPage() {
+        // Each page keeps search, cast's place and the account button, so nothing shifts under a thumb.
+        fun assertHeader() {
+            compose.onNodeWithContentDescription("Search").assertExists()
+            compose.onNodeWithContentDescription("Account").assertExists()
+        }
+        assertHeader()
+        compose.onNodeWithText("Library").performClick()
+        waitForText("Saved searches")
+        assertHeader()
+        compose.onNodeWithText("History").performClick()
+        waitForText("Clear history")
+        assertHeader()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Following").performClick()
+        waitForText("Sign in to see your feeds")
+        assertHeader()
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        compose.onNodeWithContentDescription("Account").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        waitForText("Appearance")
+        assertHeader()
+        compose.onNodeWithText("Muted and hidden").performClick()
+        waitForText("No muted words")
+        assertHeader()
+
+        // The bottom bar goes home from however deep.
+        compose.onNodeWithText("Feeds").performClick()
+        waitForText("My Mix")
+        assertTrue(scenarioBackStackIsEmpty())
+    }
+
+    @Test
+    fun aLikeWhileSignedOutStaysOnThePhone() {
+        openTheFirstTrendingClip()
+        compose.onNodeWithContentDescription("Like").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Unlike").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("clipzero"), app.library.lists.value[MainViewModel.LOCAL_LIKES].orEmpty().map { it.id })
+        // It teaches My Mix like any other like.
+        assertTrue(app.library.taste.value.tagScores.getValue("Blonde") > 0)
+
+        compose.onNodeWithContentDescription("Unlike").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Like").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(app.library.lists.value[MainViewModel.LOCAL_LIKES].orEmpty().isEmpty())
+    }
+
+    @Test
+    fun thePlayerSaysNothingAboutToysUntilOneIsPaired() {
+        app.library.updateSettings { it.copy(toyMode = com.oak404.redcast.data.ToyMode.Motion) }
+        openTheFirstTrendingClip()
+        assertTrue(compose.onAllNodesWithContentDescription("Set up a toy").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Set up a toy").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithContentDescription("Start toy").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun theClipMenuIsASheetWithTheSleepTimerInOneRow() {
+        openTheFirstTrendingClip()
+        compose.onNodeWithContentDescription("More options").performClick()
+        waitForText("Sleep timer")
+        compose.onNodeWithText("30 min").performClick()
+        compose.onNodeWithText("Hide this video").assertExists()
+        waitFor { scenarioViewModel { it.sleepMinutes } == 30 }
+    }
+
+    private fun openTheFirstTrendingClip() {
+        compose.onNodeWithText("Trending").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Video by user0").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Video by user0").performClick()
+        waitForText("user0")
+    }
+
+    private fun <T> scenarioViewModel(read: (MainViewModel) -> T): T {
+        var out: T? = null
+        scenario.onActivity { activity ->
+            out = read(androidx.lifecycle.ViewModelProvider(activity)[MainViewModel::class.java])
+        }
+        @Suppress("UNCHECKED_CAST")
+        return out as T
+    }
+
+    private fun scenarioBackStackIsEmpty() = scenarioViewModel { it.backStack.isEmpty() }
 
     @Test
     fun mutingATagFromThePlayerStepsOverEveryClipWithIt() {

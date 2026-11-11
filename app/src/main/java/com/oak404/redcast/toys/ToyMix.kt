@@ -107,7 +107,7 @@ object ToyMix {
     }
 
     /** Functions that move rather than buzz: they carry the depth of a stroke. */
-    private val MOVING = setOf("rotate", "thrust", "oscillate", "stroke", "fingers", "suction")
+    internal val MOVING = setOf("rotate", "thrust", "oscillate", "stroke", "fingers", "suction")
 
     /**
      * The level for each of the toy's motors (0-20): every one scaled to its own top, which is the

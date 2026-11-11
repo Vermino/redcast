@@ -203,30 +203,18 @@ fun AnimatedToyIcon(key: String?, level: Int, ceiling: Int, active: Boolean, siz
  * opens setup instead.
  */
 @Composable
-fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifier: Modifier = Modifier) {
+fun ToyControl(
+    ui: ToySyncUi,
+    onToggle: () -> Unit,
+    onSetup: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = BUBBLE,
+    showNote: Boolean = true,
+) {
     val running = ui.run == ToyRun.Running
     val paired = ui.toyName != null
     val haptics = LocalHapticFeedback.current
-    val following = when {
-        ui.reading -> "Reading motion"
-        ui.failed -> "Can't read motion"
-        ui.source == SyncSource.Finger -> "Training"
-        ui.source == SyncSource.Trained -> "Your track"
-        ui.source == SyncSource.Sound -> "Sound"
-        ui.source == SyncSource.Prepared -> "Prepared" + (ui.bpm?.let { " · $it/min" } ?: "")
-        ui.source == SyncSource.Motion -> "Motion" + (ui.bpm?.let { " · $it/min" } ?: "")
-        ui.source == SyncSource.MotionNoSound -> "No sound · motion" + (ui.bpm?.let { " · $it/min" } ?: "")
-        else -> ""
-    }
-    val note = when {
-        running -> listOf(following, "${ui.level}/${ui.ceiling}", "preview".takeIf { !ui.toyConnected })
-            .filterNot { it.isNullOrEmpty() }.joinToString(" · ")
-        !paired -> "Set up a toy"
-        ui.run == ToyRun.TimedOut -> "Stopped after 10 min"
-        ui.run == ToyRun.LinkLost -> "Toy disconnected"
-        !ui.toyConnected -> "Not connected"
-        else -> null
-    }
+    val note = toyNote(ui).takeIf { showNote }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(
@@ -253,7 +241,7 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
-                .size(BUBBLE)
+                .size(size)
                 .scale(press)
                 .clip(CircleShape)
                 .background(fill)
@@ -287,7 +275,7 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
                     )
                 }
             }
-            AnimatedToyIcon(ui.toyKey, ui.level, ui.ceiling, active = running, size = BUBBLE - 10.dp)
+            AnimatedToyIcon(ui.toyKey, ui.level, ui.ceiling, active = running, size = size - 10.dp)
             // A small badge says what a tap does.
             AnimatedContent(
                 targetState = when {
@@ -335,6 +323,59 @@ fun ToyControl(ui: ToySyncUi, onToggle: () -> Unit, onSetup: () -> Unit, modifie
 }
 
 private val BUBBLE = 64.dp
+
+/** What the toy follows right now, in a word or two. */
+fun toyFollowing(ui: ToySyncUi): String = when {
+    ui.source == SyncSource.Manual -> "Manual"
+    ui.reading -> "Reading motion"
+    ui.failed -> "Can't read motion"
+    ui.source == SyncSource.Finger -> "Training"
+    ui.source == SyncSource.Trained -> "Your track"
+    ui.source == SyncSource.Sound -> "Sound"
+    ui.source == SyncSource.Prepared -> "Prepared" + (ui.bpm?.let { " · $it/min" } ?: "")
+    ui.source == SyncSource.Motion -> "Motion" + (ui.bpm?.let { " · $it/min" } ?: "")
+    ui.source == SyncSource.MotionNoSound -> "No sound · motion" + (ui.bpm?.let { " · $it/min" } ?: "")
+    else -> ""
+}
+
+/** The line that goes with the toy: what it follows while running, or why it isn't. Null when there's nothing to say. */
+fun toyNote(ui: ToySyncUi): String? = when {
+    ui.run == ToyRun.Running -> listOf(toyFollowing(ui), "${ui.level}/${ui.ceiling}", "preview".takeIf { !ui.toyConnected })
+        .filterNot { it.isNullOrEmpty() }.joinToString(" · ")
+    ui.toyName == null -> "Set up a toy"
+    ui.run == ToyRun.TimedOut -> "Stopped after 10 min"
+    ui.run == ToyRun.LinkLost -> "Toy disconnected"
+    !ui.toyConnected -> "Not connected"
+    else -> null
+}
+
+/**
+ * The toy's status in the player's top bar, on the far side from Cast: what it follows and how
+ * hard while it runs, or why it stopped. A tap opens the toy sheet. Nothing while it just waits.
+ */
+@Composable
+fun ToyChip(ui: ToySyncUi, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val running = ui.run == ToyRun.Running
+    val note = toyNote(ui)?.takeIf { running || ui.run == ToyRun.TimedOut || ui.run == ToyRun.LinkLost } ?: return
+    Row(
+        modifier
+            .background(Color(0x99000000), RoundedCornerShape(18.dp))
+            .border(1.dp, if (running) Color(0xFFE53935) else Color(0x66FFFFFF), RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClickLabel = "Open toy controls", onClick = onClick)
+            .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Default.Vibration,
+            contentDescription = null,
+            tint = if (running) Color(0xFFFF8A8C) else Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(note, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 /**
  * Co-play: the partner's own stop. It stops and restarts only the toys set to Partner; the main

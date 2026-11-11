@@ -1,6 +1,23 @@
 package com.oak404.redcast.ui
 
 import android.view.LayoutInflater
+import android.os.SystemClock
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
+import com.oak404.redcast.toys.Lovense
+import com.oak404.redcast.toys.ManualPad
+import com.oak404.redcast.toys.Signals
+import com.oak404.redcast.toys.ToyPref
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,8 +61,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -169,6 +184,12 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val targets = remember(lists.keys, screen) { sortTargets(lists.keys.toList(), screen.width, screen.height) }
     var lastSettled by remember { mutableIntStateOf(startIndex) }
     var tagsFor by remember { mutableStateOf<Gif?>(null) }
+    var menuFor by remember { mutableStateOf<Gif?>(null) }
+    var toySheet by remember { mutableStateOf(false) }
+    // The manual pad: the viewer drives the toy by hand and the clip is only something to watch.
+    var manualOpen by rememberSaveable { mutableStateOf(false) }
+    val pad = remember { ManualPad() }
+    val toyStatus by viewModel.toys.status.collectAsStateWithLifecycle()
 
     val casting = deviceName != null
     val autoscroll = viewModel.autoscroll
@@ -308,12 +329,29 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     // then the remote). It stops for good (until started again) when the app leaves the screen
     // and when casting starts or ends, since what it follows changes under it.
     val toyMode = settings.toyMode
+    // Nothing about toys shows until one is paired, and "Off" keeps a paired one out of the way too.
+    val showToy = toyMode != ToyMode.Off && toyUi.toyName != null
     val castingNow by rememberUpdatedState(casting)
     val castGif by rememberUpdatedState(nowPlaying?.gifId?.let { id -> gifs.firstOrNull { it.id == id } })
     val trainNow by rememberUpdatedState(trainMode)
-    LaunchedEffect(toyMode) {
-        if (toyMode == ToyMode.Off) return@LaunchedEffect
+    LaunchedEffect(manualOpen) {
+        if (manualOpen) {
+            toySync.manualSignals = Signals.ZERO
+            toySync.start()
+        } else {
+            toySync.manualSignals = null
+            pad.clear()
+        }
+    }
+    LaunchedEffect(toyMode, manualOpen) {
+        if (toyMode == ToyMode.Off) {
+            // Nothing shows the pad with the mode off; if it was open, it closes and the toy stops.
+            manualOpen = false
+            toySync.reset()
+            return@LaunchedEffect
+        }
         while (true) {
+            toySync.manualSignals = if (manualOpen) pad.sample(SystemClock.elapsedRealtime()) else null
             val gif = if (castingNow) castGif else currentGifs.getOrNull(player.currentMediaItemIndex)
             val playing = if (castingNow) cast.isPlaying() else player.isPlaying
             val position = if (castingNow) cast.positionMs() else player.currentPosition
@@ -406,7 +444,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     if (training) Unit else if (casting) cast.togglePlayback() else userPaused = !userPaused
                 },
                 onDoubleTap = {
-                    if (signedIn && gif.id !in likedIds) viewModel.toggleLike(gif, feed, page)
+                    if (!viewModel.isLiked(gif, likedIds, lists, signedIn)) viewModel.toggleLike(gif, feed, page)
                 },
                 onHold = { at ->
                     if (trainLocked) return@GifPage
@@ -427,6 +465,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 IconButton(onClick = viewModel::back) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                 }
+                if (showToy) ToyChip(toyUi, onClick = { toySheet = true }, modifier = Modifier.padding(end = 8.dp))
                 Text(
                     castProblem ?: deviceName?.let { "Playing on $it" }.orEmpty(),
                     color = Color.White,
@@ -475,7 +514,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                             val partnerStopped by viewModel.toys.partnerStopped.collectAsStateWithLifecycle()
                             PartnerControl(partnerStopped, toySync::togglePartner)
                         }
-                        ToyControl(toyUi, toySync::toggle, viewModel::openSettings)
+                        // Train mode hides the rail, so the toy's stop stays here for it.
+                        if (trainLocked) ToyControl(toyUi, toySync::toggle, { viewModel.openSettings(SettingsPage.Toys) })
                     }
                     if (devStrip && current != null) {
                         val live by toySync.live.collectAsStateWithLifecycle()
@@ -558,15 +598,18 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 // Train mode keeps the clip clear to watch; its buttons wait.
                 if (!trainLocked) Column(
                     Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (current != null && signedIn) {
-                        val liked = current.id in likedIds
+                    if (current != null) {
+                        // Always there: signed out, a like stays on the phone and still teaches My Mix.
+                        val liked = viewModel.isLiked(current, likedIds, lists, signedIn)
                         OverlayButton(
-                            if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            if (liked) Icons.Default.ThumbUp else Icons.Outlined.ThumbUp,
                             if (liked) "Unlike" else "Like",
                             tint = if (liked) MaterialTheme.colorScheme.primary else Color.White,
                         ) { viewModel.toggleLike(current, feed, pager.currentPage) }
+                        OverlayButton(Icons.Default.BookmarkBorder, "Save to a list") { savingGif = current }
                     }
                     if (!casting) {
                         OverlayButton(
@@ -585,13 +628,12 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                         if (autoscroll) "Autoscroll on, tap to loop this video" else "Looping, tap for autoscroll",
                     ) { viewModel.autoscroll = !autoscroll }
                     if (current != null) {
-                        ClipMenu(
-                            viewModel,
-                            current,
-                            goToNext,
-                            onSave = { savingGif = current },
-                            onTags = { tagsFor = current },
-                        )
+                        OverlayButton(Icons.Default.MoreVert, "More options") { menuFor = current }
+                    }
+                    // Only once a toy is paired; setting one up lives in Settings, not over the clip.
+                    if (showToy) {
+                        Spacer(Modifier.height(8.dp))
+                        ToyControl(toyUi, toySync::toggle, {}, size = RAIL_TOY, showNote = false)
                     }
                 }
             }
@@ -612,6 +654,37 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
 
     tagsFor?.let { gif ->
         TagsDialog(viewModel, gif, goToNext, onDismiss = { tagsFor = null })
+    }
+
+    menuFor?.let { gif ->
+        ClipSheet(
+            viewModel,
+            gif,
+            goToNext,
+            onSave = { savingGif = gif },
+            onTags = { tagsFor = gif },
+            onDismiss = { menuFor = null },
+        )
+    }
+
+    if (manualOpen) {
+        val lanes = remember(toyStatus, settings.toyPrefs) {
+            ManualPad.lanesFor(
+                toyStatus.toys.filter { it.state == "connected" }.map { toy ->
+                    (Lovense.MODELS.firstOrNull { it.key == toy.modelKey } ?: Lovense.UNKNOWN) to
+                        (settings.toyPrefs[toy.address] ?: ToyPref())
+                },
+            )
+        }
+        ManualPadOverlay(pad, lanes, toyUi, onToggle = toySync::toggle, onClose = { manualOpen = false })
+    }
+
+    if (toySheet) {
+        ToySheet(
+            viewModel,
+            ToySheetPlayer(toyUi, onToggle = toySync::toggle, onManual = { manualOpen = true }),
+            onDismiss = { toySheet = false },
+        )
     }
 }
 
@@ -774,44 +847,66 @@ private fun TagsDialog(viewModel: MainViewModel, gif: Gif, goToNext: () -> Unit,
     )
 }
 
+/** Everything else for a clip, as a sheet from the bottom: within reach, and it doesn't cover the clip's top. */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipMenu(
+private fun ClipSheet(
     viewModel: MainViewModel,
     gif: Gif,
     goToNext: () -> Unit,
     onSave: () -> Unit,
     onTags: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        OverlayButton(Icons.Default.MoreVert, "More options") { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            fun item(label: String, action: () -> Unit): @Composable () -> Unit = {
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        open = false
-                        action()
-                    },
-                )
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+            @Composable
+            fun item(icon: ImageVector, label: String, action: () -> Unit) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            action()
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = null)
+                    Spacer(Modifier.width(16.dp))
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            item("More like this") { viewModel.openSimilar(gif) }()
-            item("Save to a list") { onSave() }()
-            HorizontalDivider()
-            item("Hide this video") {
+            item(Icons.Default.AutoAwesome, "More like this") { viewModel.openSimilar(gif) }
+            item(Icons.Default.BookmarkBorder, "Save to a list") { onSave() }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            item(Icons.Default.VisibilityOff, "Hide this video") {
                 viewModel.hideGif(gif)
                 goToNext()
-            }()
-            item("Hide ${gif.userName}") {
+            }
+            item(Icons.Default.Block, "Hide ${gif.userName}") {
                 viewModel.hideCreator(gif.userName)
                 goToNext()
-            }()
-            if (gif.tags.isNotEmpty()) item("Mute or hide a tag") { onTags() }()
-            HorizontalDivider()
-            SLEEP_MINUTES.forEach { minutes ->
-                item("Sleep in $minutes minutes") { viewModel.setSleepTimer(minutes) }()
             }
-            item("Cancel sleep timer") { viewModel.setSleepTimer(null) }()
+            if (gif.tags.isNotEmpty()) item(Icons.AutoMirrored.Filled.Label, "Mute or hide a tag") { onTags() }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Row(Modifier.padding(start = 20.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Bedtime, contentDescription = null)
+                Spacer(Modifier.width(16.dp))
+                Text("Sleep timer")
+            }
+            Row(
+                Modifier.padding(start = 60.dp, end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                (listOf<Int?>(null) + SLEEP_MINUTES).forEach { minutes ->
+                    FilterChip(
+                        selected = viewModel.sleepMinutes == minutes,
+                        onClick = { viewModel.setSleepTimer(minutes) },
+                        label = { Text(minutes?.let { "$it min" } ?: "Off") },
+                    )
+                }
+            }
         }
     }
 }
@@ -974,6 +1069,7 @@ private const val LOAD_AHEAD = 6
 private val SORT_BUBBLE = 92.dp
 private val SORT_THUMB = 72.dp
 private val SORT_REACH = 56.dp
+private val RAIL_TOY = 56.dp
 private const val PROGRESS_TICK_MS = 200L
 private const val SKIP_THRESHOLD_MS = 3_000L
 private val SLEEP_MINUTES = listOf(15, 30, 60)

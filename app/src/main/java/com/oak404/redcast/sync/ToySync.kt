@@ -39,6 +39,8 @@ enum class SyncSource {
     Trained,
     /** Train mode: the viewer's finger, right now. */
     Finger,
+    /** The manual pad: the viewer drives the toy and the clip is only something to watch. */
+    Manual,
 }
 
 data class ToySyncUi(
@@ -153,7 +155,7 @@ class ToySync(
     }
 
     fun start() {
-        if (settings.value.toyMode == ToyMode.Off) return
+        if (settings.value.toyMode == ToyMode.Off && manualSignals == null) return
         governor.start()
     }
 
@@ -185,6 +187,12 @@ class ToySync(
      */
     var manual: Float? = null
 
+    /**
+     * The manual pad is open: the toy takes these (power as rhythm and build, the second lane as
+     * depth) whatever the clip is doing, playing or paused. Null when the pad is closed.
+     */
+    var manualSignals: Signals? = null
+
     /** Train mode's playback: the toy follows the viewer's track for the clip, however little is pressed out. */
     var review = false
 
@@ -212,6 +220,11 @@ class ToySync(
             // its swell, and the toy holds until the new clip's first reading (a second at most).
             intensity = null
             current = gif
+        }
+        manualSignals?.let { pad ->
+            intensity = pad.rhythm
+            if (governor.run == ToyRun.Running) governor.feed(pad)
+            return publish()
         }
         if (governor.run != ToyRun.Running || gif == null) {
             intensity = null
@@ -282,7 +295,7 @@ class ToySync(
 
     private fun publish() {
         val gif = current
-        val source = gif?.let(::sourceFor)
+        val source = if (manualSignals != null) SyncSource.Manual else gif?.let(::sourceFor)
         val key = gif?.let { key(it) }
         val motion = source == SyncSource.Motion || source == SyncSource.MotionNoSound
         val toyList = toys.status.value.toys
