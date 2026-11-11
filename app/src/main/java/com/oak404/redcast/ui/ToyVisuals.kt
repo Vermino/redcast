@@ -138,7 +138,10 @@ fun AnimatedToyIcon(key: String?, level: Int, ceiling: Int, active: Boolean, siz
     val current by rememberUpdatedState(intensity)
     var shake by remember { mutableFloatStateOf(0f) }
     var ripple by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
+    // Only while it has something to do: a resting icon shouldn't redraw every frame.
+    val moving = target > 0f
+    LaunchedEffect(moving) {
+        if (!moving) return@LaunchedEffect
         var last = 0L
         while (true) {
             withFrameNanos { now ->
@@ -243,8 +246,7 @@ fun ToyControl(
             Modifier
                 .size(size)
                 .scale(press)
-                .clip(CircleShape)
-                .background(fill)
+                .background(fill, CircleShape)
                 .border(3.dp, ring, CircleShape)
                 .clickable(interactionSource = interaction, indication = null) {
                     if (!paired && !running) {

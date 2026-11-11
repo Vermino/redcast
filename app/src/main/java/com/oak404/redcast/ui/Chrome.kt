@@ -1,6 +1,24 @@
 package com.oak404.redcast.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -61,8 +79,9 @@ fun AppScaffold(
     titleContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    var toySheet by remember { mutableStateOf(false) }
     Scaffold(
-        topBar = { AppTopBar(viewModel, title, onBack, titleContent) },
+        topBar = { AppTopBar(viewModel, title, onBack, titleContent, onToy = { toySheet = true }) },
         bottomBar = { AppBottomBar(viewModel) },
         floatingActionButton = {
             if (shuffle != null) {
@@ -78,7 +97,60 @@ fun AppScaffold(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize(), content = content)
     }
+    if (toySheet) ToySheet(viewModel, player = null, onDismiss = { toySheet = false })
 }
+
+/**
+ * A sheet from the bottom edge, drawn over the page it belongs to rather than in a window of its
+ * own. Tapping outside it, dragging its handle down or going back closes it.
+ */
+@Composable
+fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    var dragged by remember { mutableFloatStateOf(0f) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val rise by animateFloatAsState(if (shown) 0f else 1f, tween(SHEET_MS), label = "sheet")
+    val closeAfter = with(LocalDensity.current) { SHEET_CLOSE_DRAG.toPx() }
+    BackHandler(onBack = onDismiss)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f * (1f - rise)))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+            .testTag("sheet"),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .graphicsLayer { translationY = dragged + rise * size.height }
+                // Touches on the sheet stay on the sheet.
+                .pointerInput(Unit) { detectTapGestures { } },
+        ) {
+            Column(Modifier.navigationBarsPadding()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .draggable(
+                            rememberDraggableState { dragged = (dragged + it).coerceAtLeast(0f) },
+                            Orientation.Vertical,
+                            onDragStopped = { if (dragged > closeAfter) onDismiss() else dragged = 0f },
+                        )
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(width = 36.dp, height = 4.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
+                }
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp), content = content)
+            }
+        }
+    }
+}
+
+private const val SHEET_MS = 180
+private val SHEET_CLOSE_DRAG = 80.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,6 +159,7 @@ private fun AppTopBar(
     title: String,
     onBack: (() -> Unit)?,
     titleContent: (@Composable () -> Unit)?,
+    onToy: () -> Unit,
 ) {
     val signedIn by viewModel.session.signedIn.collectAsStateWithLifecycle()
     TopAppBar(
@@ -100,7 +173,7 @@ private fun AppTopBar(
         },
         actions = {
             // The toy comes first because it comes and goes; the three after it never move.
-            ToyHeaderButton(viewModel)
+            ToyHeaderButton(viewModel, onToy)
             IconButton(onClick = { viewModel.openSearch(viewModel.draft) }) {
                 Icon(
                     Icons.Default.Search,
@@ -116,11 +189,10 @@ private fun AppTopBar(
 
 /** Shown once a toy is paired: a dot says whether it's connected, and a tap opens the toy sheet. */
 @Composable
-private fun ToyHeaderButton(viewModel: MainViewModel) {
+private fun ToyHeaderButton(viewModel: MainViewModel, onOpen: () -> Unit) {
     val toys = viewModel.toys
     val status by toys.status.collectAsStateWithLifecycle()
     val paired = remember(status) { toys.hasToys }
-    var open by remember { mutableStateOf(false) }
     // A remembered toy isn't in the status until it's been looked for.
     LaunchedEffect(paired) {
         if (paired) {
@@ -130,7 +202,7 @@ private fun ToyHeaderButton(viewModel: MainViewModel) {
     }
     if (!paired) return
     Box {
-        IconButton(onClick = { open = true }) {
+        IconButton(onClick = onOpen) {
             Icon(
                 Icons.Default.Vibration,
                 contentDescription = if (status.connected) "Toy, connected" else "Toy, not connected",
@@ -144,7 +216,6 @@ private fun ToyHeaderButton(viewModel: MainViewModel) {
                 .background(if (status.connected) Connected else Color(0xFF8E8E9A), CircleShape),
         )
     }
-    if (open) ToySheet(viewModel, player = null, onDismiss = { open = false })
 }
 
 val Connected = Color(0xFF4ADE80)

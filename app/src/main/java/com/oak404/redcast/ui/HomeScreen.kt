@@ -136,6 +136,7 @@ private fun FeedsPage(viewModel: MainViewModel) {
                     selected = feed == tab,
                     onClick = { viewModel.showFeed(feed) },
                     text = { Text(feed.label, maxLines = 1) },
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -490,8 +491,9 @@ fun ListingScreen(viewModel: MainViewModel, feed: Feed) {
     val taste by viewModel.library.taste.collectAsStateWithLifecycle()
     val tag = (feed.source as? FeedSource.Tag)?.name
     val search = searchOf(feed.source)
+    val clips by feed.items.collectAsStateWithLifecycle()
 
-    AppScaffold(viewModel, feed.source.title, onBack = viewModel::back, shuffle = feed) {
+    AppScaffold(viewModel, feed.source.title, onBack = viewModel::back, shuffle = feed.takeIf { clips.isNotEmpty() }) {
         // What only this page can do sits here, so the bar above never changes.
         ActionRow {
             if (tag != null) {

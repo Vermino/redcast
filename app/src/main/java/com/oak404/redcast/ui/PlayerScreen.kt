@@ -2,7 +2,6 @@ package com.oak404.redcast.ui
 
 import android.view.LayoutInflater
 import android.os.SystemClock
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
@@ -11,9 +10,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.ModalBottomSheet
 import com.oak404.redcast.toys.Lovense
 import com.oak404.redcast.toys.ManualPad
 import com.oak404.redcast.toys.Signals
@@ -457,7 +454,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         }
 
         val paused = if (casting) nowPlaying?.paused == true else userPaused || viewModel.sleeping
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        // The manual pad has the screen to itself: none of the player's own buttons under it.
+        if (!manualOpen) Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -848,7 +846,6 @@ private fun TagsDialog(viewModel: MainViewModel, gif: Gif, goToNext: () -> Unit,
 }
 
 /** Everything else for a clip, as a sheet from the bottom: within reach, and it doesn't cover the clip's top. */
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClipSheet(
     viewModel: MainViewModel,
@@ -858,8 +855,8 @@ private fun ClipSheet(
     onTags: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+    Sheet(onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
             @Composable
             fun item(icon: ImageVector, label: String, action: () -> Unit) {
                 Row(

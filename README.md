@@ -13,13 +13,15 @@ working at any time.
 - **Chromecast** with a continuous queue: clips play one after another, and the phone can be locked
 - **Autoscroll** to the next clip, or loop the current one
 - **My Mix:** a feed ranked on your phone from what you like, finish, skip and pin
-- **Feeds:** Trending, Explore, For You, Liked, Following, creator pages and tag pages
+- **Feeds, Explore, Library:** three places in a bottom bar, under one header that is the same on
+  every page. Feeds has My Mix, Trending and For You; creator and tag pages open from clips
 - **Search builder:** several tags at once, words to leave out, and a sort order, narrowed further
   from related tags
-- **Saved searches** on their own tab, each showing how many clips are new since you last looked
+- **Saved searches** in the Library, each showing how many clips are new since you last looked
 - **Muted words** that hide clips everywhere; mute or hide a tag straight from the player
 - **More like this** follows a clip's least common tags rather than its most common ones
-- **Saved lists**, watch history and search history
+- **Likes** that work signed out too (kept on the phone), **saved lists**, watch history and search
+  history, all in the Library
 - **Hide** clips, creators and tags, and manage them in Settings
 - **Layouts:** grid, staggered grid (2 to 4 columns), or a list that plays in place
 - **Themes:** System, Light, Dark, AMOLED, Midnight, Sunset and Forest

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -34,12 +33,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -99,7 +96,6 @@ class ToySheetPlayer(
  * right now, what it follows, how strong it may get, and one big stop. Laid out the way toy
  * remotes are, so it reads at a glance to anyone who has used one.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToySheet(viewModel: MainViewModel, player: ToySheetPlayer?, onDismiss: () -> Unit) {
     val toys = viewModel.toys
@@ -111,8 +107,8 @@ fun ToySheet(viewModel: MainViewModel, player: ToySheetPlayer?, onDismiss: () ->
         viewModel.openSettings(SettingsPage.Toys)
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+    Sheet(onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
             SheetLabel("My toys")
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -353,7 +349,6 @@ private fun MaxStrength(ceiling: Int, onChange: (Int) -> Unit) {
             onValueChange = { dragging = it },
             onValueChangeFinished = { onChange(shown) },
             valueRange = 1f..TOY_MAX_LEVEL.toFloat(),
-            steps = TOY_MAX_LEVEL - 2,
         )
     }
 }

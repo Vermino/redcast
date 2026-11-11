@@ -4,8 +4,15 @@ Redcast can drive Lovense toys from the clip playing in the full-screen
 player, straight over Bluetooth LE (no Lovense app). Settings → Toys pairs a
 toy (a numbered setup that looks for toys by itself, shows each with its
 icon, and a 2-second Test buzz), sets its strongest level and picks what it
-follows. The player shows a small toy bubble: tap it to start, tap again to
-stop at once.
+follows. Once a toy is paired, the player shows a toy button at the foot of
+its button column: tap it to start, tap again to stop at once. Until then the
+player shows nothing about toys.
+
+While it runs, a chip at the top left of the player says what it follows and
+how hard. The chip, and the toy icon in every page's header, open the toy
+sheet: each toy as a card (connection, whose it is, battery), a trace of the
+last few seconds, Sound / Motion / Manual, the strongest level and one round
+stop button.
 
 ## Modes
 
@@ -52,6 +59,19 @@ again isn't fetched and decoded again. `MotionTimeline.READER_VERSION` goes
 up whenever a clip would be read differently, which leaves the old files
 unread. The reader fetches through the player's disk cache, so a clip the
 player already has in SD isn't downloaded twice.
+
+**Manual.** The pad (`ManualPad`, `ManualPadOverlay`) takes over from the clip:
+a fader per function, full at the top and off at the bottom, one finger per
+lane. Which lanes there are comes from the part each motor already plays
+(`ToyMix.motorRoles`): motors that follow the rhythm share the first lane
+(Power), and motors that take the depth of a stroke, such as thrust, stroke,
+rotation or a second vibrator, get the second. A stroker takes a speed, so
+its lane is a speed. Lifting a finger stops its lane unless Hold is on; Loop
+repeats the last 8 seconds drawn once every finger is up. The strongest level
+still caps it, the 10-minute limit still applies, and unlike the other modes
+it keeps going while the clip is paused: the finger is in charge. Manual is
+only in the player and isn't a saved mode: closing the pad goes back to
+following the clip.
 
 ## Timing
 
