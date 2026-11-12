@@ -45,6 +45,24 @@ The unit tests include UI tests that run the whole app under Robolectric against
 Needs JDK 17 and Android SDK platform 37. The APK lands in `app/build/outputs/apk/release/`. It is
 signed with the local debug key, so builds from different machines won't install over each other.
 
+## Dependencies
+
+Library versions are locked in `app/gradle.lockfile`, and every file Gradle downloads is checked
+against the checksums in `gradle/verification-metadata.xml`. A build that would pick up anything
+else fails instead. After adding or updating a dependency or a build plugin, write both again and
+commit them with the change:
+
+```bash
+./gradlew :app:dependencies --write-locks
+```
+
+```bash
+./gradlew --write-verification-metadata sha256 :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug
+```
+
+A task that isn't in that list (lint, say) may need files the list doesn't cover yet; add the task
+to the second command and run it again.
+
 ## Releasing
 
 Bump `versionCode` and `versionName` in `app/build.gradle.kts`, commit, then:
