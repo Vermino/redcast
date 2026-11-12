@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import android.net.ConnectivityManager
 import android.net.Uri
@@ -210,6 +211,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             app.prepared.testList?.let { library.seedList(it.name, it.gifs, it.built) }
         }
+        // Only a few requests go out at a time, and the first screen's clips should be among
+        // them: what isn't on that screen waits a moment.
+        viewModelScope.launch {
+            delay(LAUNCH_HEAD_START_MS)
+            checkForUpdates(manual = false)
+            refreshNewClips()
+        }
         viewModelScope.launch {
             if (session.signedIn.value) refreshAccount()
             session.signedIn.drop(1).collect { signedIn ->
@@ -235,7 +243,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // The tag row is a shortcut; My Mix works without it.
             }
         }
-        refreshNewClips()
     }
 
     fun feedFor(tab: HomeTab): Feed = when (tab) {
@@ -418,7 +425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Fetches the clips after [index] ahead of time: a few whole ones on Wi-Fi, the starts of two on data. */
     fun preloadAfter(gifs: List<Gif>, index: Int) {
-        val metered = connectivity().isActiveNetworkMetered
+        val metered = isMetered()
         val next = gifs.drop(index + 1).take(if (metered) PRELOAD_METERED else PRELOAD_UNMETERED)
         app.preloader.preload(next.map(::playbackUrl), if (metered) PRELOAD_METERED_BYTES else null)
     }
@@ -605,11 +612,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The file to play on the phone. Chromecast always gets HD. */
     fun playbackUrl(gif: Gif): String {
-        return gif.videoUrl(library.settings.value.quality, connectivity().isActiveNetworkMetered)
+        return gif.videoUrl(library.settings.value.quality, isMetered())
     }
 
-    private fun connectivity() =
+    private val connectivityManager =
         getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private var meteredAtMs = Long.MIN_VALUE
+    private var metered = false
+
+    /** Asked once per clip when a page is queued, so the answer is kept for a moment. */
+    private fun isMetered(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (meteredAtMs == Long.MIN_VALUE || now - meteredAtMs > METERED_FOR_MS) {
+            metered = connectivityManager.isActiveNetworkMetered
+            meteredAtMs = now
+        }
+        return metered
+    }
 
     fun exportTo(uri: Uri) {
         viewModelScope.launch {
@@ -819,6 +838,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val likes = liked.items.value
             _likedIds.value += likes.map { it.id }
             seedTaste(likes)
+            // Who is followed only shows on the Following tab and on profiles.
+            delay(LAUNCH_HEAD_START_MS)
             var page = 1
             while (page <= MAX_FOLLOWING_PAGES) {
                 val creators = api.following(page)
@@ -858,5 +879,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val PRELOAD_UNMETERED = 3
         private const val PRELOAD_METERED = 2
         private const val PRELOAD_METERED_BYTES = 1_500_000L
+        private const val METERED_FOR_MS = 2_000L
+        private const val LAUNCH_HEAD_START_MS = 1_500L
     }
 }

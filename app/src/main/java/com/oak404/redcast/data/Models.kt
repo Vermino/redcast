@@ -192,6 +192,19 @@ internal fun parseGif(json: JSONObject): Gif? {
     )
 }
 
+/**
+ * Whether every file this clip names is on RedGIFs, over https. The site's own listings always
+ * are; a file someone was handed to import could name anything, and the player would fetch it.
+ */
+internal fun Gif.hasSiteMedia(): Boolean = listOf(hdUrl, sdUrl, posterUrl, thumbnailUrl).all { url ->
+    if (url.isEmpty()) return@all true
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return@all false
+    val host = uri.host?.lowercase() ?: return@all false
+    uri.scheme == "https" && (host == MEDIA_DOMAIN || host.endsWith(".$MEDIA_DOMAIN"))
+}
+
+private const val MEDIA_DOMAIN = "redgifs.com"
+
 internal fun parseProfile(json: JSONObject) = Profile(
     userName = json.optString("username"),
     displayName = json.optString("name").ifEmpty { json.optString("username") },

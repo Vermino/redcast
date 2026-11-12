@@ -2,6 +2,7 @@ package com.oak404.redcast
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.oak404.redcast.auth.Session
 import com.oak404.redcast.cast.CastController
 import com.oak404.redcast.cast.CastRelay
@@ -38,8 +41,9 @@ import androidx.media3.datasource.DataSpec
 import kotlinx.coroutines.MainScope
 import okhttp3.OkHttpClient
 import java.io.File
+import kotlin.concurrent.thread
 
-class RedcastApp : Application() {
+class RedcastApp : Application(), ImageLoaderFactory {
 
     /** Outlives the UI so a Cast queue keeps topping up while the app is in the background. */
     val scope = MainScope()
@@ -68,6 +72,10 @@ class RedcastApp : Application() {
             if (toyLink.isInitialized()) runCatching { toys.stopNow() }
             before?.uncaughtException(thread, error)
         }
+        // Reading saved taste, lists and history takes a while; start now, off the main thread,
+        // so it is done (or nearly) by the time the first screen asks for it. Not under
+        // Robolectric: tests put saved data in place after the app object exists.
+        if (Build.FINGERPRINT != "robolectric") thread(name = "library-load") { library }
     }
 
     @get:OptIn(UnstableApi::class)
@@ -96,6 +104,10 @@ class RedcastApp : Application() {
     val prepared by lazy {
         PreparedTracks { runCatching { assets.open(PreparedTracks.ASSET).bufferedReader().use { it.readText() } }.getOrNull() }
     }
+
+    /** Thumbnails and posters go over the same connections as the clips they belong to. */
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this).okHttpClient { http }.build()
 
     @get:OptIn(UnstableApi::class)
     private val videoCache by lazy {

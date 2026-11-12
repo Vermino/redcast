@@ -125,8 +125,152 @@ class ResilienceTest {
 
         library.flush()
 
-        val saved = context.getSharedPreferences("library", Context.MODE_PRIVATE).getString("lists", null)
+        val saved = java.io.File(context.filesDir, "library/lists.json").takeIf { it.exists() }?.readText()
         assertTrue("got $saved", saved.orEmpty().contains("justsaved"))
+    }
+
+    @Test
+    fun recordsFromTheOldPreferencesFileAreMovedToFilesOfTheirOwn() {
+        val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean("age_confirmed", true)
+            .putString("lists", JSONObject().put("Keep", JSONArray().put(gif("old").toJson())).toString())
+            .putString("history", JSONArray().put(gif("watched").toJson()).toString())
+            .putString("searches", JSONArray().put("beach").toString())
+            .commit()
+
+        val library = Library(context)
+        assertEquals(listOf("old"), library.lists.value.getValue("Keep").map { it.id })
+        // A change made before the move must win over the old copy.
+        library.addToList("Keep", gif("new"))
+        library.flush()
+
+        assertFalse(prefs.contains("lists") || prefs.contains("history") || prefs.contains("searches"))
+        assertTrue(prefs.getBoolean("age_confirmed", false))
+        val reopened = Library(context)
+        assertEquals(listOf("old", "new"), reopened.lists.value.getValue("Keep").map { it.id })
+        assertEquals(listOf("watched"), reopened.history.value.map { it.id })
+        assertEquals(listOf("beach"), reopened.searches.value)
+    }
+
+    @Test
+    fun aSaveThatWasCutShortLeavesTheLastGoodCopy() {
+        Library(context).apply { addToList("Keep", gif("safe")); flush() }
+        // What a write interrupted part-way leaves behind, on old and new Android alike.
+        java.io.File(context.filesDir, "library/lists.json.new").writeText("{\"Keep\":[{\"id\":\"half")
+
+        assertEquals(listOf("safe"), Library(context).lists.value.getValue("Keep").map { it.id })
+    }
+
+    /** Answers every request with [body], as a block page or a changed API would. */
+    private fun answering(body: String) = OkHttpClient.Builder().addInterceptor { chain ->
+        Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(body.toResponseBody("text/html".toMediaType()))
+            .build()
+    }.build()
+
+    @Test
+    fun aGuestSignInThatIsntTheUsualReplyFailsLikeAnyRequest(): Unit = runBlocking {
+        // Launch asks for the trending tags, and only expects that to fail as an IOException.
+        listOf("<html>Checking your browser</html>", "{}", "[]", """{"token":null}""").forEach { body ->
+            val http = answering(body)
+            val api = RedgifsApi(Session(context, http), http)
+            val failure = runCatching { api.trendingTags() }.exceptionOrNull()
+            assertTrue("$body gave $failure", failure is java.io.IOException)
+        }
+    }
+
+    @Test
+    fun aReplyWithFieldsOfTheWrongKindSaysTheSiteChanged(): Unit = runBlocking {
+        val fake = FakeRedgifs()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath != "/v2/tags/trending") return@addInterceptor fake.intercept(chain)
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("""{"tags":["Blonde","Beach"]}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val api = RedgifsApi(Session(context, http), http)
+
+        val failure = runCatching { api.trendingTags() }.exceptionOrNull()
+
+        assertTrue("got $failure", failure is com.oak404.redcast.data.ApiChangedException)
+        assertTrue(api.changed.value != null)
+    }
+
+    /** A token the app reads as [subject]'s, running out [validForSec] from now. */
+    private fun jwt(subject: String, validForSec: Long): String {
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val claims = JSONObject().put("sub", subject).put("exp", System.currentTimeMillis() / 1000 + validForSec)
+        return "x." + encoder.encodeToString(claims.toString().toByteArray()) + ".x"
+    }
+
+    private fun signedInWith(token: String) {
+        context.getSharedPreferences("session", Context.MODE_PRIVATE).edit().putString("user_token", token).commit()
+    }
+
+    @Test
+    fun publicFeedsDontWaitOutASlowRenewal(): Unit = runBlocking {
+        signedInWith(jwt("someone", validForSec = -60))
+        val http = OkHttpClient.Builder().addInterceptor(FakeRedgifs()).build()
+        val fresh = jwt("someone", validForSec = 3600)
+        var renewals = 0
+        val session = Session(
+            context,
+            http,
+            renewer = {
+                renewals++
+                kotlinx.coroutines.delay(1_500)
+                TokenCapture.Renewal.Renewed(fresh)
+            },
+            publicWaitMs = 100,
+        )
+
+        val started = System.currentTimeMillis()
+        val guest = session.anyToken()
+        assertTrue("waited ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 1_000)
+        assertTrue(guest != fresh)
+
+        // What needs the account still waits for it, on the same renewal rather than a second one.
+        assertEquals(fresh, session.userToken())
+        assertEquals(fresh, session.anyToken())
+        assertEquals(1, renewals)
+    }
+
+    @Test
+    fun signingOutDuringARenewalStaysSignedOut() {
+        signedInWith(jwt("someone", validForSec = -60))
+        val http = OkHttpClient.Builder().addInterceptor(FakeRedgifs()).build()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val session = Session(
+            context,
+            http,
+            renewer = {
+                gate.await()
+                TokenCapture.Renewal.Renewed(jwt("someone", validForSec = 3600))
+            },
+            publicWaitMs = 50,
+        )
+        runBlocking { session.anyToken() }
+
+        // Signing out clears the WebView's cookies on the main thread, which is this one: let it
+        // run from another thread and keep the main thread's queue moving until it is done.
+        val signingOut = kotlin.concurrent.thread { runBlocking { session.signOut() } }
+        while (signingOut.isAlive) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        gate.complete(Unit)
+
+        assertEquals(null, runBlocking { session.userToken() })
+        assertFalse(session.signedIn.value)
     }
 
     @Test
