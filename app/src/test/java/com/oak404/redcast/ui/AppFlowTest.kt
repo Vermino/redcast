@@ -158,7 +158,7 @@ class AppFlowTest {
     @Test
     fun anExportImportsIntoAnotherPhone() {
         val library = app.library
-        library.addToList("Faves", com.oak404.redcast.data.Gif("a", "u", "https://m/a.mp4", "https://m/a.mp4", "", "", 5.0, listOf("Blonde")))
+        library.addToList("Faves", com.oak404.redcast.data.Gif("a", "u", "https://media.redgifs.com/a.mp4", "https://media.redgifs.com/a.mp4", "", "", 5.0, listOf("Blonde")))
         library.saveSearch(SearchQuery(tags = listOf("Blonde", "Beach")), 100)
         library.updateTaste { it.copy(mutedWords = setOf("gay")) }
         val file = org.json.JSONObject(library.exportJson().toString())

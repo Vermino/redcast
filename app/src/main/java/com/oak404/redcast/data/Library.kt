@@ -285,8 +285,11 @@ internal class Export(
 )
 
 internal fun readExport(json: JSONObject): Export {
+    // One clip that can't be read, or that points somewhere other than RedGIFs, is left out.
     fun gifs(array: JSONArray?): List<Gif> =
-        if (array == null) emptyList() else List(array.length()) { array.optJSONObject(it) }.mapNotNull { it?.let(::parseGif) }
+        if (array == null) emptyList() else List(minOf(array.length(), MAX_IMPORT_CLIPS)) { array.optJSONObject(it) }
+            .mapNotNull { json -> json?.let { runCatching { parseGif(it) }.getOrNull() } }
+            .filter { it.hasSiteMedia() }
     fun strings(array: JSONArray?): List<String> =
         if (array == null) emptyList() else List(array.length()) { array.optString(it) }.filter { it.isNotEmpty() }
     val lists = json.optJSONObject("lists")
@@ -294,13 +297,17 @@ internal fun readExport(json: JSONObject): Export {
     return Export(
         settings = json.optJSONObject("settings")?.let { runCatching { settingsFrom(it) }.getOrNull() },
         taste = json.optJSONObject("taste")?.let { runCatching { tasteFrom(it) }.getOrNull() },
-        lists = lists?.keys()?.asSequence()?.associateWith { gifs(lists.optJSONArray(it)) }.orEmpty(),
+        lists = lists?.keys()?.asSequence()?.take(MAX_IMPORT_LISTS)?.associateWith { gifs(lists.optJSONArray(it)) }.orEmpty(),
         history = gifs(json.optJSONArray("history")),
         searches = strings(json.optJSONArray("searches")),
         savedSearches = if (saved == null) emptyList() else
             List(saved.length()) { saved.optJSONObject(it) }.mapNotNull { it?.let(SavedSearch::fromJson) },
     )
 }
+
+// Far past what anyone keeps, and short of what would make every later launch slow.
+private const val MAX_IMPORT_LISTS = 200
+private const val MAX_IMPORT_CLIPS = 5000
 
 /** Each list keeps its own clips in order, with the imported ones it lacked added after them. */
 internal fun mergeLists(local: Map<String, List<Gif>>, imported: Map<String, List<Gif>>): Map<String, List<Gif>> =

@@ -3,6 +3,7 @@ package com.oak404.redcast.auth
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import com.oak404.redcast.data.ApiChangedException
 import com.oak404.redcast.data.RedgifsApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,7 +112,11 @@ class Session(context: Context, private val http: OkHttpClient) {
                 .build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Couldn't reach RedGIFs (${response.code})")
-                JSONObject(response.body?.string().orEmpty()).getString("token")
+                // A page that isn't the token reply (a block page, a changed API) is a failed
+                // request like any other, not a crash.
+                val token = runCatching { JSONObject(response.body?.string().orEmpty()).optString("token") }
+                    .getOrDefault("")
+                token.ifEmpty { throw ApiChangedException("guest sign-in") }
             }
         }
         guestToken = fresh

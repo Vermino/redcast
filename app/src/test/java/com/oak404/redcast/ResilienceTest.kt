@@ -129,6 +129,49 @@ class ResilienceTest {
         assertTrue("got $saved", saved.orEmpty().contains("justsaved"))
     }
 
+    /** Answers every request with [body], as a block page or a changed API would. */
+    private fun answering(body: String) = OkHttpClient.Builder().addInterceptor { chain ->
+        Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(body.toResponseBody("text/html".toMediaType()))
+            .build()
+    }.build()
+
+    @Test
+    fun aGuestSignInThatIsntTheUsualReplyFailsLikeAnyRequest(): Unit = runBlocking {
+        // Launch asks for the trending tags, and only expects that to fail as an IOException.
+        listOf("<html>Checking your browser</html>", "{}", "[]", """{"token":null}""").forEach { body ->
+            val http = answering(body)
+            val api = RedgifsApi(Session(context, http), http)
+            val failure = runCatching { api.trendingTags() }.exceptionOrNull()
+            assertTrue("$body gave $failure", failure is java.io.IOException)
+        }
+    }
+
+    @Test
+    fun aReplyWithFieldsOfTheWrongKindSaysTheSiteChanged(): Unit = runBlocking {
+        val fake = FakeRedgifs()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath != "/v2/tags/trending") return@addInterceptor fake.intercept(chain)
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("""{"tags":["Blonde","Beach"]}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val api = RedgifsApi(Session(context, http), http)
+
+        val failure = runCatching { api.trendingTags() }.exceptionOrNull()
+
+        assertTrue("got $failure", failure is com.oak404.redcast.data.ApiChangedException)
+        assertTrue(api.changed.value != null)
+    }
+
     @Test
     fun aSlowPageIsntMistakenForBeingSignedOut() {
         val ended = TokenCapture.Renewal.SessionEnded

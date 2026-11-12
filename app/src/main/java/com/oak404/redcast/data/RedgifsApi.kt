@@ -7,12 +7,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 
@@ -60,8 +63,9 @@ class RedgifsApi(private val session: Session, private val http: OkHttpClient) {
         parseGifPage(call("v2/recommend/gifs/${Uri.encode(gifId)}/quick", requiresUser = false)).gifs
     }
 
-    suspend fun profile(userName: String): Profile =
+    suspend fun profile(userName: String): Profile = reading {
         parseProfile(call("v1/users/${Uri.encode(userName)}", requiresUser = false))
+    }
 
     suspend fun trendingTags(): List<TrendingTag> = reading {
         val tags = call("v2/tags/trending", requiresUser = false).optJSONArray("tags")
@@ -87,6 +91,9 @@ class RedgifsApi(private val session: Session, private val http: OkHttpClient) {
     } catch (e: ApiChangedException) {
         _changed.value = e
         throw e
+    } catch (e: JSONException) {
+        // A field of the wrong kind deep in a reply: the same news as a missing one, not a crash.
+        throw ApiChangedException("replies").also { _changed.value = it }
     }
 
     suspend fun setFollowing(userName: String, following: Boolean) {
@@ -97,8 +104,9 @@ class RedgifsApi(private val session: Session, private val http: OkHttpClient) {
         )
     }
 
-    suspend fun following(page: Int): List<Creator> =
+    suspend fun following(page: Int): List<Creator> = reading {
         parseCreators(call("v2/me/following?count=$PAGE_SIZE&page=$page", requiresUser = true))
+    }
 
     suspend fun myUserName(): String? =
         call("v1/me", requiresUser = true).optString("username").ifEmpty { null }
@@ -144,7 +152,14 @@ class RedgifsApi(private val session: Session, private val http: OkHttpClient) {
         if (requiresUser) session.userToken() ?: throw SignInRequiredException()
         else session.anyToken()
 
+    // A page of My Mix is nine requests and launch makes a dozen more; sent all at once they
+    // invite the site's rate limit, so only a few are in flight at a time.
+    private val inFlight = Semaphore(MAX_IN_FLIGHT)
+
     private suspend fun send(path: String, token: String, method: String, json: JSONObject? = null): Reply =
+        inFlight.withPermit { sendNow(path, token, method, json) }
+
+    private suspend fun sendNow(path: String, token: String, method: String, json: JSONObject?): Reply =
         withContext(Dispatchers.IO) {
             val body = (json ?: if (method == "PUT") JSONObject() else null)?.toString()?.toRequestBody(JSON)
             val request = Request.Builder()
@@ -187,6 +202,7 @@ class RedgifsApi(private val session: Session, private val http: OkHttpClient) {
         const val PAGE_SIZE = 40
         private const val MAX_SUGGESTIONS = 8
         private const val MAX_RETRY_AFTER_SEC = 5
+        private const val MAX_IN_FLIGHT = 4
         private val JSON = "application/json".toMediaType()
     }
 }

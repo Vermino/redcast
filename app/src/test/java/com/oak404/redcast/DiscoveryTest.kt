@@ -30,7 +30,7 @@ import org.junit.Test
 class DiscoveryTest {
 
     private fun gif(id: String, tags: List<String> = emptyList(), created: Long = 0) =
-        Gif(id, "someone", "https://m/$id.mp4", "https://m/$id-sd.mp4", "", "", 5.0, tags, created = created)
+        Gif(id, "someone", "https://media.redgifs.com/$id.mp4", "https://media.redgifs.com/$id-sd.mp4", "", "", 5.0, tags, created = created)
 
     // Saved searches
 
@@ -173,6 +173,24 @@ class DiscoveryTest {
         assertEquals(listOf("h"), export.history.map { it.id })
         assertEquals(listOf("beach"), export.searches)
         assertEquals(listOf(saved), export.savedSearches)
+    }
+
+    @Test
+    fun anImportLeavesOutClipsThatPointAwayFromRedgifs() {
+        fun clip(id: String, url: String) = gif(id).copy(hdUrl = url, sdUrl = url).toJson()
+        val json = JSONObject().put(
+            "lists",
+            JSONObject().put(
+                "Faves",
+                JSONArray()
+                    .put(clip("ok", "https://media.redgifs.com/ok.mp4"))
+                    .put(clip("elsewhere", "https://example.com/x.mp4"))
+                    .put(clip("lookalike", "https://notredgifs.com/x.mp4"))
+                    .put(clip("plain", "http://media.redgifs.com/x.mp4"))
+                    .put(clip("local", "https://192.168.1.1/x.mp4")),
+            ),
+        )
+        assertEquals(listOf("ok"), readExport(json).lists.getValue("Faves").map { it.id })
     }
 
     @Test
