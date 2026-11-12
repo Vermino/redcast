@@ -2,6 +2,7 @@ package com.oak404.redcast
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
@@ -43,8 +44,9 @@ class RedcastApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         // Reading saved taste, lists and history takes a while; start now, off the main thread,
-        // so it is done (or nearly) by the time the first screen asks for it.
-        thread(name = "library-load") { library }
+        // so it is done (or nearly) by the time the first screen asks for it. Not under
+        // Robolectric: tests put saved data in place after the app object exists.
+        if (Build.FINGERPRINT != "robolectric") thread(name = "library-load") { library }
     }
 
     /** Thumbnails and posters go over the same connections as the clips they belong to. */
