@@ -13,6 +13,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.oak404.redcast.auth.Session
 import com.oak404.redcast.cast.CastController
 import com.oak404.redcast.cast.CastRelay
@@ -23,8 +25,9 @@ import com.oak404.redcast.data.Updates
 import kotlinx.coroutines.MainScope
 import okhttp3.OkHttpClient
 import java.io.File
+import kotlin.concurrent.thread
 
-class RedcastApp : Application() {
+class RedcastApp : Application(), ImageLoaderFactory {
 
     /** Outlives the UI so a Cast queue keeps topping up while the app is in the background. */
     val scope = MainScope()
@@ -36,6 +39,17 @@ class RedcastApp : Application() {
     val feeds by lazy { Feeds(api, library) }
     val updates by lazy { Updates(http) }
     val cast by lazy { CastController(this, scope, CastRelay(http)) }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Reading saved taste, lists and history takes a while; start now, off the main thread,
+        // so it is done (or nearly) by the time the first screen asks for it.
+        thread(name = "library-load") { library }
+    }
+
+    /** Thumbnails and posters go over the same connections as the clips they belong to. */
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this).okHttpClient { http }.build()
 
     @get:OptIn(UnstableApi::class)
     private val videoCache by lazy {

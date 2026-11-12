@@ -24,7 +24,7 @@ data class Taste(
 ) {
     val isEmpty: Boolean get() = tagScores.isEmpty() && pinnedTags.isEmpty()
 
-    private val muted by lazy { WordFilter(mutedWords) }
+    private val muted by lazy { WordFilter.of(mutedWords) }
 
     fun hides(gif: Gif): Boolean = gif.id in hiddenGifs || hidesByRule(gif)
 
@@ -51,8 +51,8 @@ data class Taste(
     fun mutes(tag: String): Boolean = muted.matches(tag)
 
     fun record(gif: Gif, signal: Signal): Taste = copy(
-        tagScores = gif.tags.fold(tagScores) { scores, tag -> scores.bump(tag, signal.weight) },
-        creatorScores = creatorScores.bump(gif.userName, signal.weight),
+        tagScores = tagScores.bumped(gif.tags, signal.weight),
+        creatorScores = creatorScores.bumped(listOf(gif.userName), signal.weight),
     )
 
     fun markSeen(gifId: String): Taste =
@@ -71,13 +71,22 @@ data class Taste(
     private fun strongest(scores: Map<String, Double>) =
         scores.entries.filter { it.value > 0 }.sortedByDescending { it.value }.map { it.key }
 
-    private fun Map<String, Double>.bump(key: String, by: Double) =
-        this + (key to ((this[key] ?: 0.0) + by).coerceIn(MIN_SCORE, MAX_SCORE))
+    /** One copy of the scores with every one of [keys] moved by [by], however many keys there are. */
+    private fun Map<String, Double>.bumped(keys: List<String>, by: Double): Map<String, Double> {
+        val scores = LinkedHashMap(this)
+        keys.forEach { key -> scores[key] = ((scores[key] ?: 0.0) + by).coerceIn(MIN_SCORE, MAX_SCORE) }
+        if (scores.size <= MAX_SCORES + SCORES_SLACK) return scores
+        // Years of watching would otherwise grow this for ever: the scores nearest nothing go first.
+        val keep = scores.entries.sortedByDescending { kotlin.math.abs(it.value) }.take(MAX_SCORES).mapTo(HashSet()) { it.key }
+        return scores.filterKeys { it in keep }
+    }
 
     private companion object {
         const val MAX_SEEN = 3000
         const val MIN_SCORE = -10.0
         const val MAX_SCORE = 50.0
+        const val MAX_SCORES = 2000
+        const val SCORES_SLACK = 200
     }
 }
 
@@ -129,6 +138,20 @@ class WordFilter(words: Collection<String>) {
 
     fun matches(gif: Gif): Boolean =
         pattern != null && (gif.tags.any { matches(it) } || matches(gif.description))
+
+    companion object {
+        @Volatile
+        private var last: Pair<Set<String>, WordFilter>? = null
+
+        /**
+         * The filter for [words], kept from the last call when they are the same set: taste is
+         * copied on every clip watched, and the muted words in it almost never change.
+         */
+        fun of(words: Set<String>): WordFilter {
+            last?.let { (known, filter) -> if (known === words) return filter }
+            return WordFilter(words).also { last = words to it }
+        }
+    }
 }
 
 /** A muted word as typed, tidied so the same word isn't kept twice. */

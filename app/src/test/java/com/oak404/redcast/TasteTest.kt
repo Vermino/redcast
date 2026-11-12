@@ -90,6 +90,24 @@ class TasteTest {
     }
 
     @Test
+    fun scoresStayBoundedAndTheWeakestGoFirst() {
+        val loved = gif("loved", tags = listOf("Keeper"))
+        var taste = Taste()
+        repeat(5) { taste = taste.record(loved, Signal.Liked) }
+        repeat(3000) { taste = taste.record(gif("g$it", user = "u$it", tags = listOf("Tag$it")), Signal.Finished) }
+
+        assertTrue("kept ${taste.tagScores.size}", taste.tagScores.size <= 2200)
+        assertTrue(taste.creatorScores.size <= 2200)
+        assertEquals(15.0, taste.tagScores.getValue("Keeper"), 0.0)
+    }
+
+    @Test
+    fun aClipWithManyTagsIsRecordedInOneGo() {
+        val taste = Taste().record(gif("a", tags = listOf("One", "Two", "One")), Signal.Liked)
+        assertEquals(mapOf("One" to 6.0, "Two" to 3.0), taste.tagScores)
+    }
+
+    @Test
     fun tasteSurvivesSavingAndLoading() {
         val taste = Taste(
             tagScores = mapOf("x" to 2.5),

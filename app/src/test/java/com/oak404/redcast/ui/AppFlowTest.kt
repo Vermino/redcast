@@ -181,6 +181,7 @@ class AppFlowTest {
     private class FreshContext(base: Context) : android.content.ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("other-$name", mode)
+        override fun getFilesDir(): java.io.File = java.io.File(super.getFilesDir(), "other").apply { mkdirs() }
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.oak404.redcast.data
 
 import android.content.Context
+import android.util.AtomicFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,19 +14,31 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 
-/** The phone's own record of taste and saved lists. Nothing here leaves the device. */
+/**
+ * The phone's own record of taste and saved lists. Nothing here leaves the device.
+ *
+ * Each of the big records (taste, lists, history and so on) is a file of its own under
+ * files/library, so watching a clip rewrites taste and history and leaves the lists alone. They
+ * used to be strings in one preferences file, which was rewritten whole on every change; a record
+ * still found there is read from it and moved across. The small flags stay in preferences.
+ */
 class Library(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences("library", Context.MODE_PRIVATE)
+    private val dir = File(context.applicationContext.filesDir, "library")
 
-    // Every clip seen changes taste and history, and each save rewrites the whole prefs file, so
-    // saves run off the main thread and a burst of changes to one key becomes a single write.
+    // Every clip seen changes taste and history, so saves run off the main thread and a burst of
+    // changes to one record becomes a single write.
     @OptIn(ExperimentalCoroutinesApi::class)
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val pendingWrites = HashMap<String, Job>()
     private val pendingValues = HashMap<String, () -> String>()
+
+    /** Records read from the old preferences file, still to be moved to files of their own. */
+    private val legacy = HashMap<String, String>()
 
     private val _taste = MutableStateFlow(readTaste())
     val taste: StateFlow<Taste> = _taste.asStateFlow()
@@ -46,6 +59,23 @@ class Library(context: Context) {
 
     /** Searches kept on the Searches tab, newest saved first. */
     val savedSearches: StateFlow<List<SavedSearch>> = _savedSearches.asStateFlow()
+
+    init {
+        // After every record above has been read: move the old ones across, unless a newer save
+        // of the same record gets there first.
+        if (synchronized(legacy) { legacy.isNotEmpty() }) writer.launch { moveLegacy() }
+    }
+
+    // One mover at a time, so flush() returns only once a move already under way has finished.
+    @Synchronized
+    private fun moveLegacy() {
+        while (true) {
+            val (key, text) = synchronized(legacy) {
+                legacy.entries.firstOrNull()?.let { it.key to it.value }?.also { legacy.remove(it.first) }
+            } ?: return
+            write(key, text, onlyIfAbsent = true)
+        }
+    }
 
     var ageConfirmed: Boolean
         get() = prefs.getBoolean(KEY_AGE, false)
@@ -172,7 +202,7 @@ class Library(context: Context) {
             pendingWrites[key] = writer.launch {
                 delay(WRITE_DELAY_MS)
                 val latest = synchronized(pendingWrites) { pendingValues.remove(key) } ?: return@launch
-                prefs.edit().putString(key, latest()).apply()
+                write(key, latest())
             }
         }
     }
@@ -187,10 +217,48 @@ class Library(context: Context) {
             pendingWrites.clear()
             pendingValues.toMap().also { pendingValues.clear() }
         }
-        if (waiting.isEmpty()) return
-        val edit = prefs.edit()
-        waiting.forEach { (key, value) -> edit.putString(key, value()) }
-        edit.apply()
+        waiting.forEach { (key, value) -> write(key, value()) }
+        moveLegacy()
+    }
+
+    /** The saved text of record [key], or null when there is none. */
+    private fun read(key: String): String? {
+        val file = File(dir, "$key.json")
+        val saved = synchronized(dir) {
+            if (file.exists() || File(dir, "$key.json.bak").exists() || File(dir, "$key.json.new").exists()) {
+                runCatching { AtomicFile(file).readFully().decodeToString() }.getOrNull()
+            } else {
+                null
+            }
+        }
+        if (saved != null) return saved
+        return prefs.getString(key, null)?.also { synchronized(legacy) { legacy[key] = it } }
+    }
+
+    /**
+     * Saves record [key] in one step, so a save cut short leaves the last good copy, then drops
+     * the copy in the old preferences file. A save that fails keeps what was there before.
+     */
+    private fun write(key: String, text: String, onlyIfAbsent: Boolean = false) {
+        synchronized(dir) {
+            val file = File(dir, "$key.json")
+            if (onlyIfAbsent && file.exists()) return@synchronized
+            dir.mkdirs()
+            val atomic = AtomicFile(file)
+            val out = try {
+                atomic.startWrite()
+            } catch (_: IOException) {
+                return
+            }
+            try {
+                out.write(text.toByteArray())
+                atomic.finishWrite(out)
+            } catch (_: IOException) {
+                atomic.failWrite(out)
+                return
+            }
+        }
+        if (prefs.contains(key)) prefs.edit().remove(key).apply()
     }
 
     private fun listsJson(lists: Map<String, List<Gif>>) = JSONObject().also { json ->
@@ -203,16 +271,16 @@ class Library(context: Context) {
         JSONArray().also { array -> searches.forEach { array.put(it.toJson()) } }
 
     private fun readSavedSearches(): List<SavedSearch> {
-        val array = prefs.getString(KEY_SAVED_SEARCHES, null)
+        val array = read(KEY_SAVED_SEARCHES)
             ?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
         return List(array.length()) { array.optJSONObject(it) }.mapNotNull { it?.let(SavedSearch::fromJson) }
     }
 
     private fun readSettings(): Settings =
-        prefs.getString(KEY_SETTINGS, null)?.let { runCatching { settingsFrom(JSONObject(it)) }.getOrNull() } ?: Settings()
+        read(KEY_SETTINGS)?.let { runCatching { settingsFrom(JSONObject(it)) }.getOrNull() } ?: Settings()
 
     private fun readGifs(key: String): List<Gif> {
-        val array = prefs.getString(key, null)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
+        val array = read(key)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
         return gifsIn(array)
     }
 
@@ -222,15 +290,15 @@ class Library(context: Context) {
             .mapNotNull { json -> json?.let { runCatching { parseGif(it) }.getOrNull() } }
 
     private fun readStrings(key: String): List<String> {
-        val array = prefs.getString(key, null)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
+        val array = read(key)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
         return List(array.length()) { array.optString(it) }.filter { it.isNotEmpty() }
     }
 
     private fun readTaste(): Taste =
-        prefs.getString(KEY_TASTE, null)?.let { runCatching { tasteFrom(JSONObject(it)) }.getOrNull() } ?: Taste()
+        read(KEY_TASTE)?.let { runCatching { tasteFrom(JSONObject(it)) }.getOrNull() } ?: Taste()
 
     private fun readLists(): Map<String, List<Gif>> {
-        val json = prefs.getString(KEY_LISTS, null)
+        val json = read(KEY_LISTS)
             ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return emptyMap()
         return json.keys().asSequence().associateWith { name -> json.optJSONArray(name)?.let(::gifsIn).orEmpty() }
     }
