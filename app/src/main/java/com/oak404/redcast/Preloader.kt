@@ -33,27 +33,34 @@ class Preloader(cache: Cache, upstream: DataSource.Factory) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var batch: Job? = null
 
-    /** Caches each of [urls] in turn, the first [bytesEach] of each, or all of it when null. */
-    fun preload(urls: List<String>, bytesEach: Long?) {
+    /**
+     * Caches the first [headBytes] of each of [urls] in turn, so every one of them can start at
+     * once, and then the whole of the first [whole], so the nearest play through without waiting.
+     */
+    fun preload(urls: List<String>, headBytes: Long, whole: Int) {
         batch?.cancel()
         if (urls.isEmpty()) return
         batch = scope.launch {
-            for (url in urls) {
-                currentCoroutineContext().ensureActive()
-                val spec = DataSpec.Builder()
-                    .setUri(url)
-                    .setLength(bytesEach ?: C.LENGTH_UNSET.toLong())
-                    .build()
-                val writer = CacheWriter(sources.createDataSource(), spec, null, null)
-                val stop = currentCoroutineContext().job.invokeOnCompletion { writer.cancel() }
-                try {
-                    writer.cache()
-                } catch (_: IOException) {
-                    // A clip that won't load now is the player's problem when it gets there.
-                } finally {
-                    stop.dispose()
-                }
-            }
+            for (url in urls) cache(url, headBytes)
+            for (url in urls.take(whole)) cache(url, null)
+        }
+    }
+
+    private suspend fun cache(url: String, bytes: Long?) {
+        currentCoroutineContext().ensureActive()
+        val spec = DataSpec.Builder()
+            .setUri(url)
+            .setLength(bytes ?: C.LENGTH_UNSET.toLong())
+            .build()
+        // Whatever is cached already is skipped, so the whole pass picks up where the start left off.
+        val writer = CacheWriter(sources.createDataSource(), spec, null, null)
+        val stop = currentCoroutineContext().job.invokeOnCompletion { writer.cancel() }
+        try {
+            writer.cache()
+        } catch (_: IOException) {
+            // A clip that won't load now is the player's problem when it gets there.
+        } finally {
+            stop.dispose()
         }
     }
 

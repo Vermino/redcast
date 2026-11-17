@@ -350,11 +350,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    /** Fetches the clips after [index] ahead of time: a few whole ones on Wi-Fi, the starts of two on data. */
+    /**
+     * Fetches the clips after [index] ahead of time: on Wi-Fi the starts of the next six and then
+     * the whole of the next three, on mobile data just the starts of the next three.
+     */
     fun preloadAfter(gifs: List<Gif>, index: Int) {
         val metered = isMetered()
         val next = gifs.drop(index + 1).take(if (metered) PRELOAD_METERED else PRELOAD_UNMETERED)
-        app.preloader.preload(next.map(::playbackUrl), if (metered) PRELOAD_METERED_BYTES else null)
+        app.preloader.preload(
+            next.map(::playbackUrl),
+            headBytes = PRELOAD_HEAD_BYTES,
+            whole = if (metered) 0 else PRELOAD_WHOLE,
+        )
     }
 
     fun stopPreloading() = app.preloader.cancel()
@@ -710,9 +717,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val SIMILAR_TIMEOUT_MS = 4_000L
         const val FALLBACK_SIMILAR_TAGS = 2
         const val NEW_CLIPS_EVERY_MS = 10 * 60 * 1000L
-        const val PRELOAD_UNMETERED = 3
-        const val PRELOAD_METERED = 2
-        const val PRELOAD_METERED_BYTES = 1_500_000L
+        const val PRELOAD_UNMETERED = 6
+        const val PRELOAD_METERED = 3
+        const val PRELOAD_WHOLE = 3
+        const val PRELOAD_HEAD_BYTES = 1_500_000L
         const val METERED_FOR_MS = 2_000L
         const val LAUNCH_HEAD_START_MS = 1_500L
     }

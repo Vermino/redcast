@@ -6,11 +6,14 @@ import com.oak404.redcast.data.Gif
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.VideoQuality
 import com.oak404.redcast.data.aspectRatio
+import com.oak404.redcast.data.fitsScreen
 import com.oak404.redcast.data.pushRecent
 import com.oak404.redcast.data.settingsFrom
 import com.oak404.redcast.data.videoUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
@@ -22,6 +25,24 @@ class SettingsTest {
     fun settingsSurviveASaveAndRead() {
         val settings = Settings(AppTheme.Forest, VideoQuality.Sd, FeedLayout.Staggered, 4, "Liked")
         assertEquals(settings, settingsFrom(JSONObject(settings.toJson().toString())))
+    }
+
+    @Test
+    fun matchingTheScreenIsSavedAndOffByDefault() {
+        assertFalse(Settings().matchOrientation)
+        val on = Settings(matchOrientation = true)
+        assertEquals(on, settingsFrom(JSONObject(on.toJson().toString())))
+    }
+
+    @Test
+    fun uprightClipsSuitPortraitWideOnesLandscapeAndSquareOnesBoth() {
+        assertTrue(clip(1080, 1920).fitsScreen(portrait = true))
+        assertFalse(clip(1080, 1920).fitsScreen(portrait = false))
+        assertTrue(clip(1920, 1080).fitsScreen(portrait = false))
+        assertFalse(clip(1920, 1080).fitsScreen(portrait = true))
+        assertTrue(clip(720, 720).fitsScreen(portrait = true) && clip(720, 720).fitsScreen(portrait = false))
+        // A clip of unknown size isn't left out.
+        assertTrue(clip().fitsScreen(portrait = true) && clip().fitsScreen(portrait = false))
     }
 
     @Test

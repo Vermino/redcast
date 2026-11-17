@@ -120,6 +120,11 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock) {
                     "Promoted clips help support RedGIFs and are marked in the player",
                     settings.showPromoted,
                 ) { on -> viewModel.updateSettings { it.copy(showPromoted = on) } }
+                Toggle(
+                    "Match clips to the screen",
+                    "In the player, only upright clips while the phone is upright and only wide ones while it's on its side",
+                    settings.matchOrientation,
+                ) { on -> viewModel.updateSettings { it.copy(matchOrientation = on) } }
             }
 
             Section("Privacy") {
