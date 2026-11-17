@@ -78,10 +78,17 @@ class Feed(
 
     /**
      * The same listing showing only clips that pass [keep], from where this one has got to, with
-     * [first] at the front whatever it is (the clip that was tapped).
+     * [tapped] kept in its place whatever it is. The clips that pass stay in their order around
+     * it, so swiping on from [tapped] carries on down the listing rather than starting at the top.
      */
-    fun filtered(first: Gif, keep: (Gif) -> Boolean): Feed = Feed(source, keep, loader).also { child ->
-        child._items.value = listOf(first) + _items.value.filter { it.id != first.id && keep(it) }
+    fun filtered(tapped: Gif, keep: (Gif) -> Boolean): Feed = Feed(source, keep, loader).also { child ->
+        val items = _items.value
+        val at = items.indexOfFirst { it.id == tapped.id }
+        child._items.value = if (at < 0) {
+            listOf(tapped) + items.filter { keep(it) }
+        } else {
+            items.take(at).filter(keep) + tapped + items.drop(at + 1).filter(keep)
+        }
         child.nextPage = nextPage
         child._exhausted.value = _exhausted.value
     }

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -191,6 +192,24 @@ class AppFlowTest {
         // The next clip is Blonde too, so the player goes on to the one after it.
         waitForText("user2")
         assertTrue("blonde" in app.library.taste.value.mutedWords)
+    }
+
+    @Test
+    fun matchingTheScreenLeavesWideClipsOutOfAnUprightPlayer() {
+        fake.clips = listOf(
+            FakeRedgifs.Clip("tall0", "user0", listOf("Asian"), FakeRedgifs.NOW + 1000, 1080, 1920),
+            FakeRedgifs.Clip("wide1", "user1", listOf("Asian"), FakeRedgifs.NOW + 900, 1920, 1080),
+            FakeRedgifs.Clip("tall2", "user2", listOf("Asian"), FakeRedgifs.NOW + 800, 720, 1280),
+        )
+        app.library.updateSettings { it.copy(matchOrientation = true) }
+        compose.onNodeWithText("Trending").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Video by user0").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Video by user0").performClick()
+        waitForText("user0")
+
+        compose.onRoot().performTouchInput { swipeUp() }
+        waitForText("user2")
+        assertTrue(compose.onAllNodesWithText("user1").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
