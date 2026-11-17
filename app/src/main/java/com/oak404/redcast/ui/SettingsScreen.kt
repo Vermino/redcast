@@ -158,6 +158,16 @@ fun SettingsScreen(viewModel: MainViewModel, appLock: AppLock, page: SettingsPag
                             "Promoted clips help support RedGIFs and are marked in the player",
                             settings.showPromoted,
                         ) { on -> viewModel.updateSettings { it.copy(showPromoted = on) } }
+                        Toggle(
+                            "Match clips to the screen",
+                            "In the player, only upright clips while the phone is upright and only wide ones while it's on its side",
+                            settings.matchOrientation,
+                        ) { on -> viewModel.updateSettings { it.copy(matchOrientation = on) } }
+                        Toggle(
+                            "Even out loudness",
+                            "Turns quiet clips up and loud ones down, so the next clip isn't a shock",
+                            settings.levelAudio,
+                        ) { on -> viewModel.updateSettings { it.copy(levelAudio = on) } }
                     }
                 }
                 SettingsPage.Toys -> ToysSection(viewModel, settings)

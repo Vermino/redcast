@@ -84,6 +84,8 @@ data class Settings(
     val toyPrefs: Map<String, ToyPref> = emptyMap(),
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
+    val matchOrientation: Boolean = false,
+    val levelAudio: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("theme", theme.name)
@@ -104,6 +106,8 @@ data class Settings(
         .put("toyPrefs", JSONObject().also { all -> toyPrefs.forEach { (address, pref) -> all.put(address, pref.toJson()) } })
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
+        .put("matchOrientation", matchOrientation)
+        .put("levelAudio", levelAudio)
 }
 
 internal fun settingsFrom(json: JSONObject): Settings {
@@ -130,6 +134,8 @@ internal fun settingsFrom(json: JSONObject): Settings {
         }.orEmpty(),
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
+        matchOrientation = json.optBoolean("matchOrientation", defaults.matchOrientation),
+        levelAudio = json.optBoolean("levelAudio", defaults.levelAudio),
     )
 }
 
@@ -146,6 +152,15 @@ fun Gif.videoUrl(quality: VideoQuality, metered: Boolean): String = when (qualit
 /** Width over height, kept within limits so one odd clip can't swallow a whole column. */
 val Gif.aspectRatio: Float
     get() = if (width > 0 && height > 0) (width.toFloat() / height).coerceIn(0.5f, 1.8f) else 9f / 16f
+
+/**
+ * Whether this clip suits a screen held this way: upright clips for portrait, wide ones for
+ * landscape. Square clips suit both, and so does a clip whose size isn't known.
+ */
+fun Gif.fitsScreen(portrait: Boolean): Boolean {
+    if (width <= 0 || height <= 0) return true
+    return if (portrait) width <= height else width >= height
+}
 
 /** Newest first, with no repeats. */
 internal fun <T> pushRecent(items: List<T>, item: T, limit: Int, same: (T, T) -> Boolean = { a, b -> a == b }): List<T> =

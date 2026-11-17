@@ -16,7 +16,14 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 class FakeRedgifs : Interceptor {
 
-    data class Clip(val id: String, val user: String, val tags: List<String>, val created: Long)
+    data class Clip(
+        val id: String,
+        val user: String,
+        val tags: List<String>,
+        val created: Long,
+        val width: Int = 0,
+        val height: Int = 0,
+    )
 
     var clips = listOf(
         Clip("clipzero", "user0", listOf("Blonde", "Beach", "Sunset"), NOW + 1000),
@@ -92,6 +99,8 @@ class FakeRedgifs : Interceptor {
         .put("userName", clip.user)
         .put("duration", 8.0)
         .put("createDate", clip.created)
+        .put("width", clip.width)
+        .put("height", clip.height)
         .put("tags", JSONArray(clip.tags))
         .put(
             "urls",

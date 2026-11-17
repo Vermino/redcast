@@ -28,8 +28,12 @@ working at any time.
 - **Video quality:** Auto, HD or SD
 - **Hold to sort** a clip into a collection, and collections that carry on into more like them
 - **Updates:** checks GitHub releases and offers new versions; you choose whether to install
-- **Preloading:** the next few clips are fetched ahead (whole clips on Wi-Fi, just their starts on
-  mobile data)
+- **Preloading:** the starts of the next few clips are fetched ahead so each one can begin at once,
+  then the nearest three whole on Wi-Fi
+- **Even out loudness:** quiet clips are turned up and loud ones down, so one clip isn't much
+  louder than the last
+- **Match clips to the screen:** in the player, only upright clips while the phone is upright and
+  only wide ones while it's on its side
 - **App lock**, sleep timer, and JSON export and import of your data
 - **Says when RedGIFs changes its API** instead of showing empty feeds
 
