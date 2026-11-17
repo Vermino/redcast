@@ -12,6 +12,9 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil.ImageLoader
@@ -77,6 +80,20 @@ class RedcastApp : Application(), ImageLoaderFactory {
         return ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setLoadControl(loadControl)
+            .setRenderersFactory(LevelingRenderersFactory(this) { library.settings.value.levelAudio })
+            .build()
+    }
+
+    /** Puts the loudness leveler in the player's sound path, switched by [enabled] as it plays. */
+    @OptIn(UnstableApi::class)
+    private class LevelingRenderersFactory(context: Context, private val enabled: () -> Boolean) :
+        DefaultRenderersFactory(context) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioOutputPlaybackParams: Boolean,
+        ): AudioSink = DefaultAudioSink.Builder(context)
+            .setAudioProcessors(arrayOf(LevelingAudioProcessor(enabled)))
             .build()
     }
 

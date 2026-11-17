@@ -28,6 +28,8 @@ working at any time.
 - **Updates:** checks GitHub releases and offers new versions; you choose whether to install
 - **Preloading:** the starts of the next few clips are fetched ahead so each one can begin at once,
   then the nearest three whole on Wi-Fi
+- **Even out loudness:** quiet clips are turned up and loud ones down, so one clip isn't much
+  louder than the last
 - **Match clips to the screen:** in the player, only upright clips while the phone is upright and
   only wide ones while it's on its side
 - **App lock**, sleep timer, and JSON export and import of your data
