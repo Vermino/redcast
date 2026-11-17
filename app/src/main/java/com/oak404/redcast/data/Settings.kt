@@ -85,6 +85,7 @@ data class Settings(
     val listDiscovery: Boolean = true,
     val checkForUpdates: Boolean = true,
     val matchOrientation: Boolean = false,
+    val levelAudio: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("theme", theme.name)
@@ -106,6 +107,7 @@ data class Settings(
         .put("listDiscovery", listDiscovery)
         .put("checkForUpdates", checkForUpdates)
         .put("matchOrientation", matchOrientation)
+        .put("levelAudio", levelAudio)
 }
 
 internal fun settingsFrom(json: JSONObject): Settings {
@@ -133,6 +135,7 @@ internal fun settingsFrom(json: JSONObject): Settings {
         listDiscovery = json.optBoolean("listDiscovery", defaults.listDiscovery),
         checkForUpdates = json.optBoolean("checkForUpdates", defaults.checkForUpdates),
         matchOrientation = json.optBoolean("matchOrientation", defaults.matchOrientation),
+        levelAudio = json.optBoolean("levelAudio", defaults.levelAudio),
     )
 }
 

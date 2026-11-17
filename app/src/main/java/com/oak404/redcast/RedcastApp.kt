@@ -13,9 +13,9 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil.ImageLoader
@@ -134,18 +134,26 @@ class RedcastApp : Application(), ImageLoaderFactory {
         val builder = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setLoadControl(loadControl)
-        if (tap != null) builder.setRenderersFactory(TappedRenderersFactory(this, tap))
+        builder.setRenderersFactory(PlayerRenderersFactory(this, tap) { library.settings.value.levelAudio })
         return builder.build()
     }
 
+    /**
+     * The phone player's sound path: [tap], if given, hears each clip as it is, for toy sync, and
+     * then the loudness leveler evens it out, switched by [levelAudio] as it plays.
+     */
     @OptIn(UnstableApi::class)
-    private class TappedRenderersFactory(context: Context, private val tap: AudioTap) : DefaultRenderersFactory(context) {
+    private class PlayerRenderersFactory(
+        context: Context,
+        private val tap: AudioTap?,
+        private val levelAudio: () -> Boolean,
+    ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
             context: Context,
             enableFloatOutput: Boolean,
             enableAudioOutputPlaybackParams: Boolean,
         ): AudioSink = DefaultAudioSink.Builder(context)
-            .setAudioProcessors(arrayOf(TeeAudioProcessor(tap)))
+            .setAudioProcessors(listOfNotNull(tap?.let(::TeeAudioProcessor), LevelingAudioProcessor(levelAudio)).toTypedArray())
             .build()
     }
 
