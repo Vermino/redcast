@@ -1,5 +1,6 @@
 package com.oak404.redcast.cast
 
+import androidx.annotation.VisibleForTesting
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -16,6 +17,7 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import com.oak404.redcast.data.Feed
+import com.oak404.redcast.data.ClipFilter
 import com.oak404.redcast.data.Gif
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ class CastController(
     private val context: Context,
     private val scope: CoroutineScope,
     private val relay: CastRelay,
+    private val autoscroll: () -> Boolean,
 ) {
 
     private val castContext = runCatching { CastContext.getSharedInstance(context) }.getOrNull()
@@ -64,7 +67,6 @@ class CastController(
 
     private var client: RemoteMediaClient? = null
     private var feed: Feed? = null
-    private var repeatSingle = false
 
     // Tags this app's queue so status from an older queue, or another sender's, is ignored.
     private var generation = 0L
@@ -73,6 +75,10 @@ class CastController(
     private var handledIdleSeq = -1
     private var failedInARow = 0
     private var topUpJob: Job? = null
+    private var loadingQueue: Job? = null
+    private var watchRemoval: Job? = null
+    private var pendingStart: CastQueuePlan.Start? = null
+    private var queues = ReceiverQueues()
 
     private val mediaCallback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() = onStatus()
@@ -112,9 +118,181 @@ class CastController(
     fun jumpTo(source: Feed, index: Int) {
         val client = client ?: return
         val queued = client.mediaStatus?.takeIf { source === feed }?.queueItems?.firstOrNull {
-            seqOf(it) == index
+            // After [playNext] the clip then playing keeps a number from the old order.
+            seqOf(it) == index && generationOf(it) == generation
         }
         if (queued != null) client.queueJumpToItem(queued.itemId, null) else play(source, index)
+    }
+
+    /** A queue edit keeps the current item, which still carries its old sequence number. */
+    private var retained: ReceiverItem? = null
+    private var retainedSeq = -1
+    private var editingTail = false
+
+    private fun identity(item: MediaQueueItem): ReceiverItem? = item.customData?.let {
+        ReceiverItem(it.optLong(KEY_GENERATION), item.itemId, it.optString(KEY_GIF_ID))
+    }
+
+    fun canQueueNext(): Boolean {
+        val receiver = client ?: return true // The no-receiver test fixture checks the local queue.
+        if (editingTail || pendingStart != null) return false
+        val status = receiver.mediaStatus ?: return false
+        val current = status.getQueueItemById(status.currentItemId) ?: return false
+        return feed != null && (generationOf(current) == generation || retained?.let { it == identity(current) } == true)
+    }
+
+    /** Insert before removing, so a rejected insert cannot silently empty a playing queue. */
+    fun playNext(source: Feed, index: Int) {
+        val receiver = client ?: return
+        val status = receiver.mediaStatus ?: return
+        val playing = status.getQueueItemById(status.currentItemId) ?: return
+        if (!canQueueNext()) return
+        if (status.playerState == MediaStatus.PLAYER_STATE_IDLE) return startQueue(source, index + 1)
+        val order = status.queueItems
+        val at = order.indexOfFirst { it.itemId == playing.itemId }
+        if (at < 0) return
+        val before = order.getOrNull(at + 1)?.itemId ?: MediaQueueItem.INVALID_ITEM_ID
+        val replace = order.filter { it.itemId != playing.itemId && queues.owns(generationOf(it)) }.map { it.itemId }
+        val edit = maxOf(System.currentTimeMillis(), generation + 1)
+        generation = edit
+        val kept = identity(playing)
+        retained = kept
+        retainedSeq = index
+        val selected = source.items.value.getOrNull(index + 1)
+        feed = source
+        topUpJob?.cancel()
+        handledIdleSeq = -1
+        failedInARow = 0
+        _problem.value = null
+        val items = queueItems(source, index + 1)
+        lastSeq = index
+        nextSeq = index + 1 + items.size
+        if (items.isEmpty()) return
+        editingTail = true
+        watchWithdrawals(source, receiver)
+        queues.sent(edit)
+        fun current() = client === receiver && generation == edit && feed === source
+        fun finish(success: Boolean) {
+            if (!current()) return
+            editingTail = false
+            if (success) {
+                onStatus()
+                return
+            }
+            // Rebuild at the receiver's current position only if an edit failed
+            // while it was still playing our queue. Never replace another sender.
+            val latest = receiver.mediaStatus
+            val active = latest?.getQueueItemById(latest.currentItemId)?.let(::identity)
+            if (latest != null && active != null && queues.mayRecover(active)) {
+                // If playback moved on during insertion, rebase at the new owned playhead.
+                if (active != kept && active.generation != edit && selected != null) {
+                    source.playNext(selected, active.gifId)
+                }
+                val resume = CastQueuePlan.afterFilter(source, active.gifId, receiver.approximateStreamPosition,
+                    latest.playerState == MediaStatus.PLAYER_STATE_PAUSED)
+                if (resume != null) {
+                    startQueue(source, resume.index, resume.positionMs, resume.paused, replace = true)
+                    return
+                }
+            }
+            retained = null
+            feed = null
+            _problem.value = "The TV couldn't update the queue. Select the clip to play it."
+        }
+        receiver.queueInsertItems(items.toTypedArray(), before, null).setResultCallback { result ->
+            if (!current()) return@setResultCallback
+            val latest = receiver.mediaStatus
+            val currentItem = latest?.getQueueItemById(latest.currentItemId)
+            if (!result.status.isSuccess || !queues.canFinishEdit(currentItem?.let(::identity), kept, edit)) {
+                finish(false)
+            } else if (replace.isEmpty()) {
+                finish(true)
+            } else {
+                receiver.queueRemoveItems(replace.toIntArray(), null).setResultCallback { finish(it.status.isSuccess) }
+            }
+        }
+    }
+    /** A retry can remove one provisional clip while leaving the rest of the page intact. */
+    private fun watchWithdrawals(source: Feed, receiver: RemoteMediaClient) {
+        watchRemoval?.cancel()
+        if (source.source !is com.oak404.redcast.data.FeedSource.Similar) return
+        var previous = source.items.value
+        watchRemoval = scope.launch {
+            source.items.collect { clips ->
+                if (client !== receiver || feed !== source) return@collect
+                val ids = clips.mapTo(hashSetOf()) { it.id }
+                if (previous.any { it.id !in ids }) rebuild(source, receiver, previous, null)
+                previous = clips
+            }
+        }
+    }
+
+    /** The receiver already has a copy of the next clips. Rebuild it if the list changed. */
+    fun refilter(filter: ClipFilter) {
+        val source = feed ?: return
+        val remote = client ?: return
+        if (source.filter.value == filter) return
+        rebuild(source, remote, source.items.value, filter)
+    }
+
+    private fun rebuild(source: Feed, remote: RemoteMediaClient, before: List<Gif>, filter: ClipFilter?) {
+        val status = remote.mediaStatus
+        val current = status?.getQueueItemById(status.currentItemId)
+        val data = current?.customData
+        val active = data?.optLong(KEY_GENERATION)
+        val pending = pendingStart
+        // A status without a current item is normal between clips. A different sender's
+        // item is not ours to replace.
+        if (!queues.observe(current != null, active)) return
+        val anchor = when {
+            pending != null -> before.getOrNull(pending.index)?.id
+            active == generation -> data.optString(KEY_GIF_ID)
+            else -> _nowPlaying.value?.gifId ?: return
+        }
+        val position = pending?.positionMs ?: if (active == generation || (current != null && identity(current) == retained)) {
+            remote.approximateStreamPosition
+        } else 0L
+        val paused = pending?.paused ?: (status?.playerState == MediaStatus.PLAYER_STATE_PAUSED || _nowPlaying.value?.paused == true)
+        if (filter != null) source.setFilter(filter)
+        if (before === source.items.value) return
+        val start = CastQueuePlan.afterFilter(source, anchor, position, paused,
+            previousIds = if (filter == null) before.map { it.id } else emptyList())
+        if (start != null) {
+            startQueue(source, start.index, start.positionMs, start.paused, replace = true)
+        } else {
+            discardFilteredQueue(remote)
+        }
+    }
+
+    private fun discardFilteredQueue(remote: RemoteMediaClient) {
+        watchRemoval?.cancel()
+        editingTail = false
+        retained = null
+        queues.invalidate(generation)
+        loadingQueue?.cancel()
+        topUpJob?.cancel()
+        pendingStart = null
+        feed = null
+        _nowPlaying.value = null
+        val status = remote.mediaStatus ?: return
+        val active = status.getQueueItemById(status.currentItemId)?.customData?.optLong(KEY_GENERATION)
+        stopDiscarded(remote, active)
+    }
+
+    private fun stopDiscarded(remote: RemoteMediaClient, active: Long?) {
+        if (!queues.shouldStop(active)) return
+        remote.stop().setResultCallback { result ->
+            val status = remote.mediaStatus
+            if (!result.status.isSuccess && client === remote &&
+                status?.getQueueItemById(status.currentItemId)?.customData?.optLong(KEY_GENERATION) == active
+            ) _problem.value = "The TV couldn't stop the previous queue"
+        }
+    }
+
+    /** For UI tests: acts as though a device called [name] were connected (null: none), with no receiver behind it. */
+    @VisibleForTesting
+    internal fun pretendConnectedForTests(name: String?) {
+        _deviceName.value = name
     }
 
     /** Disconnects from the receiver, which stops playback on the TV. */
@@ -122,18 +300,55 @@ class CastController(
         castContext?.sessionManager?.endCurrentSession(true)
     }
 
+    /** A new login must never top up a previous account's queue. */
+    fun discardAccountQueue() {
+        if (feed?.accountBound == true) client?.let(::discardFilteredQueue)
+    }
+
     fun togglePlayback() {
         client?.togglePlayback()
     }
 
-    /** With autoscroll off the receiver loops the current clip, matching the phone. */
-    fun setAutoscroll(enabled: Boolean) {
-        repeatSingle = !enabled
-        if (client?.mediaStatus != null) client?.queueSetRepeatMode(repeatMode(), null)
+    internal val timeline = ReceiverTimeline(
+        read = ::receiverPosition,
+        send = { options, complete ->
+            val remote = client
+            remote?.seek(options)?.setResultCallback { result ->
+                if (client === remote) complete(result.status.isSuccess)
+            }
+        },
+        report = { success ->
+            if (!success && _problem.value == null) _problem.value = SEEK_FAILED
+            if (success && _problem.value == SEEK_FAILED) _problem.value = null
+        },
+    )
+
+    private fun receiverPosition(): ReceiverPosition? {
+        val remote = client ?: return null
+        val status = remote.mediaStatus ?: return null
+        val item = status.getQueueItemById(status.currentItemId) ?: return null
+        val key = identity(item) ?: return null
+        if (feed == null || (key.generation != generation && key != retained)) return null
+        return ReceiverPosition(
+            key,
+            remote.approximateStreamPosition,
+            remote.streamDuration,
+            status.isMediaCommandSupported(MediaStatus.COMMAND_SEEK),
+        )
     }
 
-    private fun repeatMode() =
-        if (repeatSingle) MediaStatus.REPEAT_MODE_REPEAT_SINGLE else MediaStatus.REPEAT_MODE_REPEAT_OFF
+    /** With autoscroll off the receiver loops the current clip, matching the phone. */
+    fun syncRepeatMode() {
+        if (feed == null) return
+        queues.requestRepeat(generation)
+        val remote = client ?: return
+        if (receiverPosition() != null && queues.takeRepeat(generation)) remote.queueSetRepeatMode(repeatMode(), null)
+    }
+
+    // A queue can start from the gallery, before the player has ever been on screen.
+    @VisibleForTesting
+    internal fun repeatMode() =
+        if (autoscroll()) MediaStatus.REPEAT_MODE_REPEAT_OFF else MediaStatus.REPEAT_MODE_REPEAT_SINGLE
 
     private fun attach(session: CastSession) {
         client?.unregisterCallback(mediaCallback)
@@ -157,31 +372,57 @@ class CastController(
     }
 
     private fun detach() {
+        watchRemoval?.cancel()
+        retained = null
+        editingTail = false
         client?.unregisterCallback(mediaCallback)
         client = null
         feed = null
+        queues = ReceiverQueues()
+        loadingQueue?.cancel()
+        pendingStart = null
         topUpJob?.cancel()
         _deviceName.value = null
         _nowPlaying.value = null
+        if (_problem.value == SEEK_FAILED) _problem.value = null
         relay.stop()
         CastKeepAliveService.stop(context)
     }
 
-    private fun startQueue(source: Feed, seq: Int) {
-        val queueGeneration = System.currentTimeMillis()
+    private fun startQueue(source: Feed, seq: Int, positionMs: Long = 0, paused: Boolean = false, replace: Boolean = false) {
+        watchRemoval?.cancel()
+        val queueGeneration = maxOf(System.currentTimeMillis(), generation + 1)
         generation = queueGeneration
+        retained = null
+        editingTail = false
         feed = source
         handledIdleSeq = -1
         failedInARow = 0
         _problem.value = null
         topUpJob?.cancel()
-        scope.launch {
-            source.ensureLoaded(seq + CastQueuePlan.BATCH_SIZE)
-            val items = queueItems(source, seq)
-            if (items.isEmpty() || generation != queueGeneration) return@launch
+        loadingQueue?.cancel()
+        pendingStart = CastQueuePlan.Start(seq, positionMs, paused)
+        loadingQueue = scope.launch {
+            // Replace stale items immediately. The regular low-water callback fills the rest.
+            if (!replace) source.ensureLoaded(seq + CastQueuePlan.BATCH_SIZE)
+            if (generation != queueGeneration || feed !== source) return@launch
+            val items = queueItems(source, seq, paused)
+            if (items.isEmpty()) {
+                pendingStart = null
+                return@launch
+            }
             nextSeq = seq + items.size
             lastSeq = seq
-            client?.queueLoad(items.toTypedArray(), 0, repeatMode(), 0L, null)
+            val receiver = client ?: return@launch
+            watchWithdrawals(source, receiver)
+            queues.sent(queueGeneration)
+            receiver.queueLoad(items.toTypedArray(), 0, repeatMode(), positionMs, null).setResultCallback { result ->
+                if (generation == queueGeneration && feed === source && client === receiver && !result.status.isSuccess) {
+                    pendingStart = null
+                    _problem.value = "The TV couldn't load the queue"
+                    if (replace) discardFilteredQueue(receiver)
+                }
+            }
         }
     }
 
@@ -190,8 +431,24 @@ class CastController(
         val status = client.mediaStatus ?: return
         val current = status.getQueueItemById(status.currentItemId)
         val data = current?.customData
+        val active = data?.optLong(KEY_GENERATION)
+        if (!queues.observe(current != null, active)) {
+            _nowPlaying.value = null
+            topUpJob?.cancel()
+            return
+        }
+        if (queues.invalid(active)) {
+            stopDiscarded(client, active)
+            return
+        }
+        val kept = current != null && retained != null && identity(current) == retained
+        if (feed != null && data != null && active != generation && !kept) return
+        if (pendingStart != null && data == null) return
 
         if (data != null) {
+            if (_problem.value == SEEK_FAILED && _nowPlaying.value?.gifId != data.optString(KEY_GIF_ID)) {
+                _problem.value = null
+            }
             _nowPlaying.value = NowPlaying(
                 data.optString(KEY_GIF_ID),
                 status.playerState == MediaStatus.PLAYER_STATE_PAUSED,
@@ -200,10 +457,17 @@ class CastController(
         if (status.playerState == MediaStatus.PLAYER_STATE_PLAYING) failedInARow = 0
         val source = feed ?: return
 
-        if (data != null && data.optLong(KEY_GENERATION) == generation) {
+        if (kept) {
+            lastSeq = retainedSeq
+            if (queues.takeRepeat(generation)) client.queueSetRepeatMode(repeatMode(), null)
+        }
+        if (data != null && active == generation) {
+            if (retained != null && status.queueItems.none { identity(it) == retained }) retained = null
+            pendingStart = null
+            if (queues.takeRepeat(active)) client.queueSetRepeatMode(repeatMode(), null)
             lastSeq = data.optInt(KEY_SEQ)
             trimPlayed(client, status, lastSeq)
-            if (CastQueuePlan.needsMore(lastSeq, nextSeq)) topUp(client, source)
+            if (!editingTail && CastQueuePlan.needsMore(lastSeq, nextSeq)) topUp(client, source)
         }
 
         if (status.playerState == MediaStatus.PLAYER_STATE_IDLE) onIdle(client, status, source, current)
@@ -253,18 +517,21 @@ class CastController(
     private fun trimPlayed(client: RemoteMediaClient, status: MediaStatus, currentSeq: Int) {
         val queued = status.queueItems.filter { it.customData?.optLong(KEY_GENERATION) == generation }
         val stale = CastQueuePlan.staleSeqs(queued.map(::seqOf), currentSeq).toSet()
-        if (stale.isEmpty()) return
-        val ids = queued.filter { seqOf(it) in stale }.map { it.itemId }
-        client.queueRemoveItems(ids.toIntArray(), null)
+        val ids = queued.filter { seqOf(it) in stale }.map { it.itemId }.toMutableList()
+        val previous = retained
+        if (previous != null && CastQueuePlan.staleSeqs(listOf(retainedSeq), currentSeq).isNotEmpty()) {
+            ids += previous.itemId
+        }
+        if (ids.isNotEmpty()) client.queueRemoveItems(ids.toIntArray(), null)
     }
 
-    private fun queueItems(source: Feed, fromSeq: Int): List<MediaQueueItem> {
+    private fun queueItems(source: Feed, fromSeq: Int, paused: Boolean = false): List<MediaQueueItem> {
         val gifs = source.items.value
         val indices = CastQueuePlan.nextIndices(fromSeq, gifs.size, source.exhausted.value)
-        return indices.mapIndexed { offset, index -> queueItem(gifs[index], fromSeq + offset) }
+        return indices.mapIndexed { offset, index -> queueItem(gifs[index], fromSeq + offset, !paused || offset != 0) }
     }
 
-    private fun queueItem(gif: Gif, seq: Int): MediaQueueItem {
+    private fun queueItem(gif: Gif, seq: Int, autoplay: Boolean): MediaQueueItem {
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
             putString(MediaMetadata.KEY_TITLE, gif.userName)
             if (gif.posterUrl.isNotEmpty()) addImage(WebImage(Uri.parse(relayed(gif.posterUrl))))
@@ -279,7 +546,7 @@ class CastController(
             .put(KEY_SEQ, seq)
             .put(KEY_GENERATION, generation)
         return MediaQueueItem.Builder(info)
-            .setAutoplay(true)
+            .setAutoplay(autoplay)
             .setPreloadTime(PRELOAD_SECONDS)
             .setCustomData(custom)
             .build()
@@ -310,9 +577,12 @@ class CastController(
 
     private fun seqOf(item: MediaQueueItem) = item.customData?.optInt(KEY_SEQ, -1) ?: -1
 
+    private fun generationOf(item: MediaQueueItem) = item.customData?.optLong(KEY_GENERATION) ?: 0L
+
     private companion object {
         const val KEY_GIF_ID = "gifId"
         const val KEY_SEQ = "seq"
+        const val SEEK_FAILED = "The TV couldn't seek. Try again."
         const val KEY_GENERATION = "generation"
         const val PRELOAD_SECONDS = 8.0
         const val MAX_FAILURES_IN_A_ROW = 3

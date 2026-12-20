@@ -49,9 +49,18 @@ class AppLock(private val activity: AppCompatActivity) {
     }
 
     fun onReturned() {
-        if (enabled && SystemClock.elapsedRealtime() - leftAtMs > GRACE_MS) locked = true
+        lockIfDue()
         if (locked) prompt()
     }
+
+    /** Locks, without asking to unlock, if the app was left longer ago than the grace period. */
+    fun lockIfDue() {
+        if (enabled && SystemClock.elapsedRealtime() - leftAtMs > GRACE_MS) locked = true
+    }
+
+    /** How long until [lockIfDue] would lock, or null while the lock is off. */
+    fun msUntilDue(): Long? =
+        if (enabled) (leftAtMs + GRACE_MS + 1 - SystemClock.elapsedRealtime()).coerceAtLeast(0) else null
 
     fun prompt() {
         val callback = object : BiometricPrompt.AuthenticationCallback() {

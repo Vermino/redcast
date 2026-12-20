@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -26,11 +27,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.oak404.redcast.auth.LoginActivity
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // AppCompat because the Cast device picker needs a FragmentActivity and an AppCompat theme.
@@ -41,7 +45,14 @@ class MainActivity : AppCompatActivity() {
     private val viewModel: MainViewModel by viewModels {
         viewModelFactory { initializer { MainViewModel(application) } }
     }
-    private lateinit var appLock: AppLock
+    internal lateinit var appLock: AppLock
+        private set
+    internal lateinit var pictureInPicture: PictureInPicture
+        private set
+
+    /** Set from shrinking into the window until the app is full screen again, closed or not. */
+    private var leftIntoWindow = false
+    private var lockCountdown: Job? = null
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -49,6 +60,17 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         appLock = AppLock(this)
+        pictureInPicture = PictureInPicture(this)
+        addOnPictureInPictureModeChangedListener { info ->
+            if (info.isInPictureInPictureMode) {
+                // The window is a way of having left: the app lock counts from here.
+                leftIntoWindow = true
+                appLock.onLeftApp()
+                watchLock()
+            } else if (lifecycle.currentState == Lifecycle.State.RESUMED) {
+                backFromWindow()
+            }
+        }
 
         lifecycleScope.launch {
             viewModel.cast.sessionStarted.collect {
@@ -71,7 +93,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             MaterialTheme(colorScheme = colors) {
-                if (appLock.locked) {
+                if (appLock.locked && pictureInPicture.inWindow) {
+                    LockedWindow()
+                } else if (appLock.locked) {
                     Surface {
                         Message("Redcast is locked") {
                             Button(onClick = appLock::prompt) { Text("Unlock") }
@@ -85,7 +109,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 } else {
-                    Root(viewModel, appLock)
+                    CompositionLocalProvider(LocalPictureInPicture provides pictureInPicture) {
+                        Root(viewModel, appLock)
+                    }
                 }
             }
         }
@@ -93,11 +119,43 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (pictureInPicture.inWindow) {
+            // The screen came back on with the window still up: no unlock prompt over that.
+            appLock.lockIfDue()
+            watchLock()
+        } else {
+            leftIntoWindow = false
+            lockCountdown?.cancel()
+            appLock.onReturned()
+        }
+    }
+
+    // Opening the window out doesn't start the activity again, so the lock is checked here.
+    override fun onResume() {
+        super.onResume()
+        if (!pictureInPicture.inWindow) backFromWindow()
+    }
+
+    private fun backFromWindow() {
+        if (!leftIntoWindow) return
+        leftIntoWindow = false
+        lockCountdown?.cancel()
         appLock.onReturned()
     }
 
+    /** Locks once the grace period runs out, so a locked app's window stops showing the clip. */
+    private fun watchLock() {
+        lockCountdown?.cancel()
+        val wait = appLock.msUntilDue() ?: return
+        lockCountdown = lifecycleScope.launch {
+            delay(wait)
+            appLock.lockIfDue()
+        }
+    }
+
     override fun onStop() {
-        appLock.onLeftApp()
+        // Closing the window, or the screen going off with it up, doesn't restart the grace period.
+        if (!leftIntoWindow) appLock.onLeftApp()
         // Android may end the process any time from here, so nothing should still be waiting to save.
         viewModel.library.flush()
         super.onStop()
@@ -125,11 +183,12 @@ private fun Root(viewModel: MainViewModel, appLock: AppLock) {
 
     // The search bar lives on Home, but changing a search can open it from any screen.
     when (val shown = if (viewModel.searching) null else route) {
-        null -> HomeScreen(viewModel, appLock)
+        null -> HomeScreen(viewModel)
         is Route.Listing -> ListingScreen(viewModel, shown.feed)
         is Route.Creator -> CreatorScreen(viewModel, shown)
-        is Route.Player -> PlayerScreen(viewModel, shown.feed, shown.startIndex)
-        Route.Settings -> SettingsScreen(viewModel, appLock)
+        is Route.Player -> KeepScreenShape { PlayerScreen(viewModel, shown.feed, shown.startIndex) }
+        Route.Following -> FollowingScreen(viewModel)
+        is Route.Settings -> SettingsScreen(viewModel, appLock, shown.page, shown.extra)
     }
-    UpdateDialog(viewModel)
+    if (LocalPictureInPicture.current?.inWindow != true) UpdateDialog(viewModel)
 }

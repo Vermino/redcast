@@ -16,11 +16,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** Offers a new release; nothing downloads or installs unless the person taps Update. */
+/**
+ * Offers a new release; nothing downloads or installs unless the person taps Update. A download
+ * that fails its checksum, or a release without one, stays here with the reason instead of
+ * reaching the installer.
+ */
 @Composable
 fun UpdateDialog(viewModel: MainViewModel) {
     val release = viewModel.update ?: return
     val progress = viewModel.updateProgress
+    val error = viewModel.updateError
     AlertDialog(
         onDismissRequest = { if (progress == null) viewModel.dismissUpdate() },
         title = { Text("Redcast ${release.version} is available") },
@@ -37,6 +42,10 @@ fun UpdateDialog(viewModel: MainViewModel) {
                     Spacer(Modifier.height(16.dp))
                     Text("Downloading…", style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
+                if (error != null && progress == null) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },

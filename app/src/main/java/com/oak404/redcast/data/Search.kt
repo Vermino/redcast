@@ -3,14 +3,45 @@ package com.oak404.redcast.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** How the site sorts a search. [api] is its own name for the order. */
-enum class SearchOrder(val api: String, val label: String) {
+/**
+ * How a search is sorted. [api] is the site's own name for the order it's asked for. The site
+ * takes trending, latest, top, top7, top28 and score only; where it has no order of the kind,
+ * [onPhone] sorts each page of its [api] results here.
+ */
+enum class SearchOrder(val api: String, val label: String, private val onPhone: Comparator<Gif>? = null) {
     Trending("trending", "Trending"),
     Latest("latest", "Newest"),
     Week("top7", "Top this week"),
     Month("top28", "Top this month"),
-    AllTime("top", "Top of all time"),
+
+    // The site's "top" lists clips by views, of all time. Searches already saved call it AllTime.
+    AllTime("top", "Most viewed"),
+
+    Longest("trending", "Longest", compareByDescending { it.durationSec }),
+
+    // A clip of unknown length goes last, not first.
+    Shortest("trending", "Shortest", compareBy { if (it.durationSec > 0) it.durationSec else Double.MAX_VALUE }),
+
+    // Asked for by views, the closest the site has, so the much-liked clips come early.
+    MostLiked("top", "Most liked", compareByDescending { it.likes }),
+
+    LikesPerView("trending", "Likes per view", compareByDescending { it.likesPerView() }),
+    ;
+
+    /** What to tell the viewer when the phone does the sorting; null when the site does. */
+    val note: String?
+        get() {
+            if (onPhone == null) return null
+            val results = if (api == "top") "most viewed" else "trending"
+            return "Sorted on your phone, as RedGIFs can't. Each page of $results results is sorted separately."
+        }
+
+    /** One page of results in this order. Only what's on the page is sorted; nothing more is fetched. */
+    fun arrange(page: List<Gif>): List<Gif> = onPhone?.let { page.sortedWith(it) } ?: page
 }
+
+/** Likes for each view; below any real share when the views aren't known. */
+private fun Gif.likesPerView(): Double = if (views > 0) likes.toDouble() / views else -1.0
 
 /**
  * A search built up in the search bar: clips must have every one of [tags], may match [text],
@@ -100,7 +131,7 @@ fun searchOf(source: FeedSource): SearchQuery? = when (source) {
     is FeedSource.Query -> source.search
     is FeedSource.Tag -> SearchQuery(tags = source.name.split(",").map { it.trim() }.filter { it.isNotEmpty() })
     is FeedSource.Search -> SearchQuery(text = source.query)
-    is FeedSource.Similar -> source.tags.takeIf { it.isNotEmpty() }?.let { SearchQuery(tags = it) }
+    is FeedSource.Similar -> source.tags.takeIf { it.isNotEmpty() && !source.discover }?.let { SearchQuery(tags = it) }
     else -> null
 }
 

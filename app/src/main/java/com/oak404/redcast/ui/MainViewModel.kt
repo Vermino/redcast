@@ -3,7 +3,9 @@ package com.oak404.redcast.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import androidx.core.content.FileProvider
 import android.net.ConnectivityManager
@@ -14,8 +16,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.oak404.redcast.PreloadPolicy
 import com.oak404.redcast.RedcastApp
 import com.oak404.redcast.data.ApiChangedException
+import com.oak404.redcast.data.ApiPriority
+import com.oak404.redcast.data.ClipFilter
 import com.oak404.redcast.data.Creator
 import com.oak404.redcast.data.NewClips
 import com.oak404.redcast.data.SavedSearch
@@ -28,6 +33,8 @@ import com.oak404.redcast.data.Release
 import com.oak404.redcast.data.isNewer
 import com.oak404.redcast.data.Settings
 import com.oak404.redcast.data.Signal
+import com.oak404.redcast.data.ApiException
+import com.oak404.redcast.data.SignInRequiredException
 import com.oak404.redcast.data.SearchQuery
 import com.oak404.redcast.data.Suggestion
 import com.oak404.redcast.data.normalizeWord
@@ -40,8 +47,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
@@ -52,18 +63,46 @@ sealed interface Route {
     data class Listing(val feed: Feed) : Route
     data class Creator(val userName: String, val order: String, val feed: Feed) : Route
     data class Player(val feed: Feed, val startIndex: Int) : Route
-    data object Settings : Route
+    data object Following : Route
+    /** The list of settings pages, or one of them; [extra] names a page from [extraSettingsTitle]. */
+    data class Settings(val page: SettingsPage? = null, val extra: String? = null) : Route
 }
 
-enum class HomeTab(val label: String) {
-    Mix("My Mix"),
-    Trending("Trending"),
+/** Settings, a page at a time. */
+enum class SettingsPage(val title: String) {
+    Appearance("Appearance"),
+    Playback("Playback"),
+    Interests("Tune My Mix"),
+    Privacy("Privacy and data"),
+    Hidden("Muted and hidden"),
+    About("About and updates"),
+}
+
+/** The three places in the bottom bar. */
+enum class Section(val label: String) {
+    Feeds("Feeds"),
     Explore("Explore"),
-    Searches("Searches"),
-    ForYou("For You"),
-    Liked("Liked"),
-    Following("Following"),
-    Saved("Saved"),
+    Library("Library"),
+}
+
+/** Where Redcast can open: one of the feeds, or another section. */
+enum class HomeTab(val label: String, val section: Section) {
+    Mix("My Mix", Section.Feeds),
+    Trending("Trending", Section.Feeds),
+    ForYou("For You", Section.Feeds),
+    Explore("Explore", Section.Explore),
+    Library("Library", Section.Library),
+    ;
+
+    companion object {
+        val feeds = entries.filter { it.section == Section.Feeds }
+
+        /** A saved name, including the tabs that have since moved into Library. */
+        fun named(name: String): HomeTab = entries.firstOrNull { it.name == name }
+            ?: if (name in MOVED_TO_LIBRARY) Library else Mix
+
+        private val MOVED_TO_LIBRARY = setOf("Searches", "Liked", "Following", "Saved")
+    }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,9 +118,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val backStack = mutableStateListOf<Route>()
 
     val defaultTab: HomeTab
-        get() = HomeTab.entries.firstOrNull { it.name == library.settings.value.defaultTab } ?: HomeTab.Mix
+        get() = HomeTab.named(library.settings.value.defaultTab)
 
     var tab by mutableStateOf(defaultTab)
+
+    /** The feed last looked at, which the bottom bar's Feeds goes back to. */
+    private var feedTab = defaultTab.takeIf { it.section == Section.Feeds } ?: HomeTab.Mix
+
+    /** One of the feed tabs. */
+    fun showFeed(feed: HomeTab) {
+        feedTab = feed
+        tab = feed
+    }
+
+    /** The bottom bar: to a section's own page, from wherever this is. */
+    fun goTo(section: Section) {
+        if (searching) closeSearch()
+        backStack.clear()
+        tab = when (section) {
+            Section.Feeds -> feedTab
+            Section.Explore -> HomeTab.Explore
+            Section.Library -> HomeTab.Library
+        }
+    }
     var ageConfirmed by mutableStateOf(library.ageConfirmed)
         private set
 
@@ -90,14 +149,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var updateProgress by mutableStateOf<Float?>(null)
         private set
-    var autoscroll by mutableStateOf(true)
+
+    /** Why the last attempt to update didn't reach the installer, shown in the update dialog. */
+    var updateError by mutableStateOf<String?>(null)
+        private set
 
     /** Set when the sleep timer runs out; the phone player stays paused until it clears. */
     var sleeping by mutableStateOf(false)
         private set
 
-    /** Where the phone player is, so a new Cast session can pick up from the same clip. */
-    private var playerPosition: Pair<Feed, Int>? = null
+    /** What the sleep timer was set to, while it's counting down. */
+    var sleepMinutes by mutableStateOf<Int?>(null)
+        private set
+
+    /**
+     * Where the phone player is, by clip, so a new Cast session can pick up from the same clip
+     * even when casting changes which clips the feed shows.
+     */
+    private var playerPosition: Pair<Feed, String>? = null
+
+    /** Whether the screen is held upright, as the screens showing clips last reported it. */
+    private val screenPortrait = MutableStateFlow(
+        application.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE,
+    )
     // Unlikes made while the Liked feed is playing; taking them out then would shift the player.
     private val unlikedWhilePlaying = HashSet<String>()
     private var sleepJob: Job? = null
@@ -105,6 +179,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val trending = feeds.create(FeedSource.Trending)
     var mix by mutableStateOf(feeds.create(FeedSource.Mix))
         private set
+    private var refreshRound = 0
+    private var activeRound = 0
+    private var expandedMix = false
+    private var mixRefresh: Job? = null
+    private var previousMix = emptyList<Gif>()
     var forYou by mutableStateOf(feeds.create(FeedSource.ForYou))
         private set
     var liked by mutableStateOf(feeds.create(FeedSource.Liked))
@@ -112,6 +191,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
     val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
+    private class LikeChange(var confirmed: Boolean, var wanted: Boolean, var known: Boolean)
+    private val likeChanges = mutableMapOf<String, LikeChange>()
+    @androidx.annotation.VisibleForTesting
+    internal fun likePending(id: String) = id in likeChanges
+    private val changedLikes = mutableSetOf<String>()
+    private var partialLikeWrites = Mutex()
+    private val listedLikes = mutableSetOf<String>()
+    private var allLikesRead = false
+    private class Pass(val gif: Gif)
+    private var lastPass by mutableStateOf<Pass?>(null)
+    val canUndoPass: Boolean get() = lastPass != null
 
     private val _following = MutableStateFlow<List<Creator>>(emptyList())
     val following: StateFlow<List<Creator>> = _following.asStateFlow()
@@ -137,48 +227,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var newClipsCheckedAtMs = 0L
     private var newClipsJob: Job? = null
 
+    /** While [feed] waits out a RedGIFs rate limit, and until when; for the gallery to show. */
+    fun waitingFor(feed: Feed) = feeds.waiting(feed)
+
     /** Set when a reply from RedGIFs no longer has the shape Redcast reads. */
     val apiChanged: StateFlow<ApiChangedException?> = api.changed
 
     /** While "more like this" works out which tags to follow. */
     var findingSimilar by mutableStateOf(false)
         private set
+    private var similarJob: Job? = null
 
     init {
-        checkForUpdates(manual = false)
+        // Only a few requests go out at a time, and the first screen's clips should be among
+        // them: what isn't on that screen waits a moment.
         viewModelScope.launch {
-            if (session.signedIn.value) refreshAccount()
-            session.signedIn.drop(1).collect { signedIn ->
+            delay(LAUNCH_HEAD_START_MS)
+            checkForUpdates(manual = false)
+            refreshNewClips()
+        }
+        viewModelScope.launch {
+            var initial = true
+            session.accountVersion.collectLatest { version ->
+                likeChanges.clear()
+                changedLikes.clear()
+                partialLikeWrites = Mutex()
+                listedLikes.clear()
+                allLikesRead = false
+                unlikedWhilePlaying.clear()
+                finishPass()
+                backStack.removeAll { route ->
+                    when (route) {
+                        is Route.Listing -> route.feed.accountBound
+                        is Route.Player -> route.feed.accountBound
+                        else -> false
+                    }
+                }
+                if (!initial) {
+                    cast.discardAccountQueue()
+                    previousMix = emptyList()
+                    refreshRound = 0
+                    activeRound = 0
+                    expandedMix = false
+                    mixRefresh?.cancel()
+                    mix = feeds.create(FeedSource.Mix)
+                }
+                initial = false
                 forYou = feeds.create(FeedSource.ForYou)
-                liked = feeds.create(FeedSource.Liked)
+                liked = feeds.liked { ids, complete ->
+                    if (version == session.accountVersion.value) {
+                        val confirmed = ids.filterNot { it in changedLikes }
+                        listedLikes += confirmed
+                        _likedIds.value += confirmed.filterNot { it in likeChanges }
+                        // Shuffle uses the same loader and can revisit page one.
+                        if (complete) allLikesRead = true
+                    }
+                }
                 _likedIds.value = emptySet()
                 _following.value = emptyList()
                 _userName.value = null
-                if (signedIn) refreshAccount()
+                if (session.signedIn.value) refreshAccount(version)
+            }
+        }
+        viewModelScope.launch {
+            // One filter for every feed: the gallery, the player and the Cast queue walk the same
+            // list. Collected on the main thread, so a turn of the phone re-filters at once.
+            combine(library.settings, screenPortrait, cast.deviceName) { settings, portrait, device ->
+                ClipFilter.of(settings, portrait, casting = device != null)
+            }.distinctUntilChanged().collect { filter ->
+                cast.refilter(filter)
+                feeds.setFilter(filter)
             }
         }
         viewModelScope.launch {
             cast.sessionStarted.collect {
-                val (feed, index) = playerPosition ?: (feedFor(tab) to 0)
+                // The TV counts as wide: re-filter now, before finding the clip's place, rather
+                // than whenever the collector above gets to it.
+                feeds.setFilter(ClipFilter.of(library.settings.value, screenPortrait.value, casting = true))
+                val (feed, gifId) = playerPosition ?: (feedFor(tab) to null)
+                val index = gifId?.let { id -> feed.items.value.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
                 feed.ensureLoaded(index + 1)
                 cast.play(feed, index)
             }
         }
         viewModelScope.launch {
             try {
-                _trendingTags.value = api.trendingTags()
+                // A shortcut row, not the page on screen: it waits behind that page's requests.
+                _trendingTags.value = withContext(ApiPriority.background) { api.trendingTags() }
             } catch (_: IOException) {
                 // The tag row is a shortcut; My Mix works without it.
             }
         }
-        refreshNewClips()
     }
 
     fun feedFor(tab: HomeTab): Feed = when (tab) {
         HomeTab.Mix -> mix
         HomeTab.ForYou -> forYou
-        HomeTab.Liked -> liked
         else -> trending
+    }
+
+    /** Told by the screens that show clips how the phone is held, for the screen-shape filter. */
+    fun onScreenShape(portrait: Boolean) {
+        screenPortrait.value = portrait
     }
 
     fun openGif(feed: Feed, index: Int) {
@@ -188,7 +338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Opens [feed] in random order, starting from whatever comes up first. */
     fun shufflePlay(feed: Feed) {
-        val shuffled = feed.shuffled()
+        val shuffled = feeds.shuffled(feed)
         viewModelScope.launch {
             shuffled.ensureLoaded(1)
             if (shuffled.items.value.isNotEmpty()) openGif(shuffled, 0)
@@ -280,16 +430,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Follows [gif]'s least common tags, falling back to its first ones if that takes too long. */
     fun openSimilar(gif: Gif) {
         if (findingSimilar) return
+        val origin = backStack.lastOrNull()
         findingSimilar = true
-        viewModelScope.launch {
-            val tags = try {
-                withTimeoutOrNull(SIMILAR_TIMEOUT_MS) { feeds.similarTags(gif) }
-            } catch (_: IOException) {
-                null
+        similarJob = viewModelScope.launch {
+            try {
+                val source = similarTo(gif)
+                if (backStack.lastOrNull() === origin && !searching && playerPosition?.second == gif.id) openListing(source)
+            } finally {
+                findingSimilar = false
             }
-            findingSimilar = false
-            openListing(FeedSource.Similar(gif, tags ?: gif.tags.take(FALLBACK_SIMILAR_TAGS)))
         }
+    }
+
+    private suspend fun similarTo(gif: Gif): FeedSource.Similar {
+        val tags = try {
+            withTimeoutOrNull(SIMILAR_TIMEOUT_MS) { feeds.similarTags(gif) }
+        } catch (_: IOException) {
+            null
+        }
+        val taste = library.taste.value
+        return FeedSource.Similar(gif, tags ?: gif.tags.filterNot { it in taste.hiddenTags || taste.mutes(it) }
+            .take(FALLBACK_SIMILAR_TAGS))
+    }
+
+    /** The clips "more like this" would show for [gif], as a feed for the player's Similar panel. */
+    suspend fun similarFeed(gif: Gif, discover: Boolean = false): Feed = feeds.create(similarTo(gif).copy(discover = discover))
+
+    fun changeSimilarMode(source: FeedSource.Similar, discover: Boolean) {
+        val top = backStack.lastIndex
+        val listing = backStack.getOrNull(top) as? Route.Listing ?: return
+        if (listing.feed.source == source && source.discover != discover) {
+            backStack[top] = Route.Listing(feeds.create(source.copy(discover = discover)))
+        }
+    }
+
+    /**
+     * Queues [gif] to play after the clip being watched in [feed], on this phone and on the TV;
+     * the feed carries on after it. While casting, "being watched" is the TV's clip if [feed] has
+     * it, and otherwise [onScreenId], the clip the phone's player is on.
+     */
+    fun playNext(feed: Feed, gif: Gif, onScreenId: String?) {
+        val casting = cast.deviceName.value != null
+        if (casting && !cast.canQueueNext()) {
+            _message.value = "The TV queue is changing. Try again."
+            return
+        }
+        if (!feed.filter.value.passes(gif) || library.taste.value.hides(gif) ||
+            (gif.promoted && !library.settings.value.showPromoted)
+        ) {
+            _message.value = "This clip no longer fits your filters"
+            return
+        }
+        val onTv = cast.nowPlaying.value?.gifId
+            ?.takeIf { id -> casting && feed.items.value.any { it.id == id } }
+        val after = onTv ?: onScreenId
+        if (after == null || !feed.playNext(gif, after)) {
+            _message.value = if (gif.id == after) "That clip is playing now" else "Couldn't queue that clip"
+            return
+        }
+        val at = feed.items.value.indexOfFirst { it.id == after }
+        if (casting && at >= 0) cast.playNext(feed, at)
+        _message.value = if (casting) "Updating the TV queue" else "Plays next"
     }
 
     /** Whether [feed]'s search is on the Searches tab. */
@@ -344,12 +545,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    /** Fetches the clips after [index] ahead of time: a few whole ones on Wi-Fi, the starts of two on data. */
-    fun preloadAfter(gifs: List<Gif>, index: Int) {
-        val metered = connectivity().isActiveNetworkMetered
-        val next = gifs.drop(index + 1).take(if (metered) PRELOAD_METERED else PRELOAD_UNMETERED)
-        app.preloader.preload(next.map(::playbackUrl), if (metered) PRELOAD_METERED_BYTES else null)
+    /**
+     * Fetches the [upcoming] clips ahead of time, as much of them as the connection allows (see
+     * [PreloadPolicy.plan]), and returns those whose posters are worth fetching too.
+     */
+    fun preloadAfter(upcoming: List<Gif>): List<Gif> {
+        // Anything but "disabled" means Data Saver is on, even if this app is let off it.
+        val dataSaver = connectivityManager.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
+        val plan = PreloadPolicy.plan(dataSaver, isMetered())
+        app.preloader.preload(upcoming.take(plan.clips).map(::playbackUrl), plan)
+        return upcoming.take(plan.posters)
     }
+
+    fun holdPreloading(hold: Boolean) = app.preloader.hold(hold)
 
     fun stopPreloading() = app.preloader.cancel()
 
@@ -381,6 +589,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openHistory() = openListing(FeedSource.History)
 
+    /** Signed in, the site's likes; signed out, the ones kept on this phone. */
+    fun openLiked() {
+        if (session.signedIn.value) backStack += Route.Listing(liked) else openSavedList(LOCAL_LIKES)
+    }
+
+    fun openFollowing() {
+        backStack += Route.Following
+    }
+
+    fun clearHistory() {
+        library.clearHistory()
+        val top = backStack.lastIndex
+        val route = backStack.getOrNull(top) as? Route.Listing ?: return
+        if (route.feed.source == FeedSource.History) backStack[top] = Route.Listing(feeds.create(FeedSource.History))
+    }
+
     /** On launch at most every few hours (if allowed), or whenever the person asks. */
     fun checkForUpdates(manual: Boolean) {
         val now = System.currentTimeMillis()
@@ -393,7 +617,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 library.lastUpdateCheckMs = now
                 val newer = release != null && isNewer(release.version, installedVersion())
                 when {
-                    newer && (manual || release.version != library.skippedVersion) -> update = release
+                    newer && (manual || release.version != library.skippedVersion) -> {
+                        if (release != update) updateError = null
+                        update = release
+                    }
                     manual -> _message.value = "Redcast is up to date"
                 }
             } catch (e: IOException) {
@@ -404,14 +631,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdate() {
         update = null
+        updateError = null
     }
 
     fun skipUpdate() {
         library.skippedVersion = update?.version
         update = null
+        updateError = null
     }
 
-    /** Downloads the release and hands it to Android's installer, which asks the person to confirm. */
+    /**
+     * Downloads the release, checks it against the checksum published with it, and only then hands
+     * it to Android's installer, which asks the person to confirm.
+     */
     fun installUpdate() {
         val release = update ?: return
         val context = getApplication<Application>()
@@ -424,6 +656,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         updateProgress = 0f
+        updateError = null
         viewModelScope.launch {
             try {
                 val file = app.updates.download(release, java.io.File(context.cacheDir, "updates")) {
@@ -437,7 +670,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 update = null
             } catch (e: IOException) {
-                _message.value = e.message
+                // Includes UpdateRejected: a checksum that is missing or doesn't match.
+                updateError = e.message ?: "Couldn't download the update"
             } catch (e: RuntimeException) {
                 // No installer to hand the file to, or the file can't be shared with it.
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -453,8 +687,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
 
-    fun openSettings() {
-        backStack += Route.Settings
+    fun openSettings(page: SettingsPage? = null) {
+        backStack += Route.Settings(page)
+    }
+
+    /** A settings page from [extraSettingsTitle]. */
+    fun openExtraSettings(key: String) {
+        backStack += Route.Settings(extra = key)
     }
 
     fun confirmAge() {
@@ -466,11 +705,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The file to play on the phone. Chromecast always gets HD. */
     fun playbackUrl(gif: Gif): String {
-        return gif.videoUrl(library.settings.value.quality, connectivity().isActiveNetworkMetered)
+        return gif.videoUrl(library.settings.value.quality, isMetered())
     }
 
-    private fun connectivity() =
+    private val connectivityManager =
         getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private var meteredAtMs = Long.MIN_VALUE
+    private var metered = false
+
+    /** Asked once per clip when a page is queued, so the answer is kept for a moment. */
+    private fun isMetered(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (meteredAtMs == Long.MIN_VALUE || now - meteredAtMs > METERED_FOR_MS) {
+            metered = connectivityManager.isActiveNetworkMetered
+            meteredAtMs = now
+        }
+        return metered
+    }
 
     fun exportTo(uri: Uri) {
         viewModelScope.launch {
@@ -514,21 +765,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onPlayerPosition(feed: Feed, index: Int) {
-        playerPosition = feed to index
+        val gif = feed.items.value.getOrNull(index)
+        playerPosition = gif?.let { feed to it.id }
         // Coming back from a profile should land on this clip, not the one first opened.
         val top = backStack.lastIndex
         val route = backStack.getOrNull(top) as? Route.Player ?: return
         if (route.feed === feed && route.startIndex != index) {
             backStack[top] = route.copy(startIndex = index)
             // The grid leaves out hidden and muted clips, so its place for this clip is the
-            // number of clips before it that it still shows.
+            // number of clips before it that it still shows. The clip itself goes too, so the
+            // place holds if the filter changes before the grid is back.
             val taste = library.taste.value
-            feed.rememberScroll(feed.items.value.take(index).count { !taste.hidesByRule(it) }, 0)
+            feed.rememberScroll(feed.items.value.take(index).count { !taste.hidesByRule(it) }, 0, gif?.id)
         }
     }
 
 
     fun onPlayerClosed() {
+        similarJob?.cancel()
         playerPosition = null
         liked.remove(unlikedWhilePlaying.toSet())
         unlikedWhilePlaying.clear()
@@ -539,15 +793,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         library.addToHistory(gif)
     }
 
-    fun onClipFinished(gif: Gif) = library.updateTaste { it.record(gif, Signal.Finished) }
+    fun onClipFinished(gif: Gif) = library.updateTaste { it.record(gif, Signal.Finished).rememberInterest(gif) }
 
-    fun onClipSkipped(gif: Gif) = library.updateTaste { it.record(gif, Signal.Skipped) }
+    fun onClipSkipped(gif: Gif) {
+        if (lastPass?.gif?.id != gif.id) library.updateTaste { it.record(gif, Signal.Skipped) }
+    }
+
+    fun notInterested(gif: Gif) {
+        if (lastPass?.gif?.id == gif.id) return
+        val pass = Pass(gif)
+        lastPass = pass
+        library.updateTaste { it.pass(gif) }
+        interestsChanged()
+        viewModelScope.launch {
+            delay(8_000)
+            if (lastPass === pass) finishPass()
+        }
+    }
+
+    private fun finishPass() {
+        lastPass = null
+        if (library.taste.value.pendingPass != null) library.updateTaste { it.commitPass() }
+    }
+
+    fun undoPass() {
+        if (lastPass == null) return
+        lastPass = null
+        library.updateTaste { it.copy(pendingPass = null) }
+        interestsChanged()
+    }
+
+    private fun interestsChanged(keepRotation: Boolean = false) {
+        if (keepRotation) {
+            replaceMix(mix, activeRound, expandedMix)
+        } else refreshMix()
+        val (feed, id) = playerPosition ?: return
+        // The receiver has its own queued order. New pages will use the latest taste.
+        if (cast.deviceName.value == null) feed.rerankUpcoming(id, library.taste.value)
+    }
 
     /** Into a collection, which also counts toward My Mix. */
     fun saveTo(list: String, gif: Gif) {
         val already = library.lists.value[list].orEmpty().any { it.id == gif.id }
         library.addToList(list, gif)
-        if (!already) library.updateTaste { it.record(gif, Signal.Saved) }
+        if (!already) library.updateTaste { it.record(gif, Signal.Saved).rememberInterest(gif) }
         _message.value = if (already) "Already in $list" else "Saved to $list"
     }
 
@@ -560,11 +849,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePinned(tag: String) {
         library.updateTaste { it.togglePinned(tag) }
+        interestsChanged()
     }
 
-    /** Rebuilds My Mix from the latest taste, which also drops clips seen since it loaded. */
+    fun adjustInterest(name: String, creator: Boolean, weight: Double?) {
+        library.updateTaste { it.adjust(name, creator, weight) }
+        interestsChanged()
+    }
+
+    fun setDiscovery(percent: Int) {
+        updateSettings { it.copy(discovery = percent.coerceIn(0, 100)) }
+        interestsChanged()
+    }
+
+    fun resetRecent() {
+        library.updateTaste { it.copy(recent = emptyList()) }
+        interestsChanged(keepRotation = true)
+    }
+
+    /** Rebuild when explicit preferences change, keeping the first choice first. */
     fun refreshMix() {
-        mix = feeds.create(FeedSource.Mix)
+        activeRound = 0
+        expandedMix = false
+        mix = feeds.mix(following.value.map { it.userName })
+    }
+
+    private fun replaceMix(previous: Feed, round: Int, broaden: Boolean) {
+        val follows = following.value.map { it.userName }
+        val collected = (previous.items.value.take(30) + previousMix).distinctBy { it.id }.take(60)
+        mix = feeds.refreshMix(previous, round, follows, broaden, previousMix)
+        activeRound = round
+        expandedMix = broaden
+        previousMix = collected
+    }
+
+    fun freshMix(broaden: Boolean = false) {
+        if (mixRefresh?.isActive == true) return
+        val current = mix
+        mixRefresh = viewModelScope.launch {
+            current.loading.first { !it }
+            if (mix !== current) return@launch
+            replaceMix(current, ++refreshRound, broaden)
+        }
+    }
+
+    fun widenFromPlayer(feed: Feed) {
+        val route = backStack.lastOrNull() as? Route.Player ?: return
+        if (route.feed !== feed || feed.source != FeedSource.Mix) return
+        backStack.removeLastOrNull()
+        showFeed(HomeTab.Mix)
+        freshMix(broaden = true)
     }
 
     fun hideGif(gif: Gif) = library.updateTaste { it.copy(hiddenGifs = it.hiddenGifs + gif.id) }
@@ -585,19 +919,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unhideGifs() = library.updateTaste { it.copy(hiddenGifs = emptySet()) }
 
-    /** [index] is the clip's place in [from], which the site wants with every like. */
+    /** Signed out, likes are the clips in the [LOCAL_LIKES] list on this phone. */
+    fun isLiked(gif: Gif, siteLikes: Set<String>, lists: Map<String, List<Gif>>, signedIn: Boolean): Boolean =
+        if (signedIn) gif.id in siteLikes else lists[LOCAL_LIKES].orEmpty().any { it.id == gif.id }
+
+    /**
+     * [index] is the clip's place in [from], which the site wants with every like. Signed out, the
+     * like stays on the phone: it goes into the [LOCAL_LIKES] list and still teaches My Mix.
+     */
     fun toggleLike(gif: Gif, from: Feed?, index: Int) {
+        if (!session.signedIn.value) {
+            val had = library.lists.value[LOCAL_LIKES].orEmpty().any { it.id == gif.id }
+            if (had) {
+                library.removeFromList(LOCAL_LIKES, gif.id)
+            } else {
+                library.addToList(LOCAL_LIKES, gif)
+                if (!library.localLikeHintSeen) {
+                    library.localLikeHintSeen = true
+                    _message.value = "Liked on this phone. Sign in to like on RedGIFs too."
+                }
+            }
+            library.updateTaste { it.likeFeedback(gif, !had) }
+            return
+        }
         val wasLiked = gif.id in _likedIds.value
-        _likedIds.value = if (wasLiked) _likedIds.value - gif.id else _likedIds.value + gif.id
-        if (!wasLiked) library.updateTaste { it.record(gif, Signal.Liked) }
-        showInLiked(gif, liked = !wasLiked)
+        fun show(value: Boolean) {
+            _likedIds.value = if (value) _likedIds.value + gif.id else _likedIds.value - gif.id
+        }
+        show(!wasLiked)
+        likeChanges[gif.id]?.let {
+            it.wanted = !wasLiked
+            return
+        }
+        val version = session.accountVersion.value
+        val change = LikeChange(wasLiked, !wasLiked, wasLiked || allLikesRead || gif.id in changedLikes)
+        likeChanges[gif.id] = change
+        // Partial listings use an account-wide count. Don't let two different clips
+        // change it between the before and after reads. A new login has its own lock.
+        val guard = partialLikeWrites.takeIf { !allLikesRead || it.isLocked }
         viewModelScope.launch {
+            guard?.lock()
             try {
-                api.setLiked(gif.id, !wasLiked, from?.source, index + 1)
-            } catch (e: IOException) {
-                _likedIds.value = if (wasLiked) _likedIds.value + gif.id else _likedIds.value - gif.id
-                showInLiked(gif, liked = wasLiked)
-                _message.value = e.message
+                var reconcile = false
+                while (version == session.accountVersion.value && (reconcile || change.wanted != change.confirmed)) {
+                    val target = change.wanted
+                    val before = if (target && !change.known) api.likeSummary() else null
+                    if (version != session.accountVersion.value) return@launch
+                    if (target != change.wanted) continue
+                    try {
+                        api.setLiked(gif.id, target, from?.source, index + 1)
+                    } catch (e: IOException) {
+                        if (version != session.accountVersion.value) return@launch
+                        // A transport failure can lose the reply after the server applied the
+                        // first write. Send the final opposite intent once in that case.
+                        if (!reconcile && change.wanted != target && e !is ApiException && e !is SignInRequiredException) {
+                            reconcile = true
+                            continue
+                        }
+                        show(change.confirmed || gif.id in listedLikes)
+                        _message.value = e.message
+                        return@launch
+                    }
+                    if (version != session.accountVersion.value) return@launch
+                    // A successful PUT can mean "already liked". If the directory
+                    // was incomplete, require both a new first item and a count increase.
+                    val added = before?.added(gif.id, api.likeSummary()) == true
+                    if (version != session.accountVersion.value) return@launch
+                    val scope = session.feedbackScope
+                    if (scope != null && (change.known || added) && change.confirmed != target) {
+                        library.updateTaste { it.likeFeedback(gif, target, scope) }
+                    }
+                    if (target) listedLikes.add(gif.id) else listedLikes.remove(gif.id)
+                    changedLikes.add(gif.id)
+                    reconcile = false
+                    change.known = true
+                    change.confirmed = target
+                    showInLiked(gif, liked = target)
+                }
+            } finally {
+                likeChanges.remove(gif.id, change)
+                guard?.unlock()
             }
         }
     }
@@ -634,10 +1035,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSleepTimer(minutes: Int?) {
         sleepJob?.cancel()
         sleeping = false
+        sleepMinutes = minutes
         if (minutes == null) return
         sleepJob = viewModelScope.launch {
             delay(minutes * MS_PER_MINUTE)
             sleeping = true
+            sleepMinutes = null
             cast.endSession()
         }
     }
@@ -650,18 +1053,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _message.value = null
     }
 
-    private suspend fun refreshAccount() {
+    private suspend fun refreshAccount(version: Long) {
         try {
-            _userName.value = api.myUserName()
+            val name = try { api.myUserName() } catch (_: IOException) { null }
+            if (version != session.accountVersion.value) return
+            _userName.value = name
             liked.ensureLoaded(SEED_LIKES)
-            val likes = liked.items.value
-            _likedIds.value += likes.map { it.id }
+            if (version != session.accountVersion.value) return
+            val likes = liked.items.value.filterNot { it.id in changedLikes || it.id in likeChanges }
             seedTaste(likes)
+            // Who is followed only shows on the Following tab and on profiles.
+            delay(LAUNCH_HEAD_START_MS)
             var page = 1
             while (page <= MAX_FOLLOWING_PAGES) {
                 val creators = api.following(page)
+                if (version != session.accountVersion.value) return
                 if (creators.isEmpty()) break
                 _following.value += creators
+                // Include available follows on the first personalized mix, without
+                // disturbing an open player or a gallery the viewer has scrolled.
+                if (page == 1 && playerPosition == null && mix.scrollIndex == 0 && refreshRound == 0) refreshMix()
                 page++
             }
         } catch (_: IOException) {
@@ -671,14 +1082,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Gives My Mix a head start from existing likes, once per install. */
     private fun seedTaste(likes: List<Gif>) {
-        if (library.seededFromLikes || likes.isEmpty()) return
-        library.updateTaste { taste -> likes.fold(taste) { acc, gif -> acc.record(gif, Signal.Liked) } }
+        if (library.seededFromLikes) return
+        if (likes.isEmpty()) {
+            // Don't re-credit the first successful like as an imported like next launch.
+            if (liked.exhausted.value && liked.error.value == null) library.seededFromLikes = true
+            return
+        }
+        val scope = session.feedbackScope ?: return
+        library.updateTaste { taste -> likes.fold(taste) { acc, gif -> acc.likeChanged(gif, true, scope) } }
         library.seededFromLikes = true
         refreshMix()
     }
 
-    private companion object {
-        const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
+    companion object {
+        /** The list that holds likes made while signed out. */
+        const val LOCAL_LIKES = "Liked"
+        private const val UPDATE_CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
         /** Far more than any real export: a few thousand clips come to a couple of MB. */
         const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
         const val CREATOR_ORDER = "latest"
@@ -690,8 +1109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val SIMILAR_TIMEOUT_MS = 4_000L
         const val FALLBACK_SIMILAR_TAGS = 2
         const val NEW_CLIPS_EVERY_MS = 10 * 60 * 1000L
-        const val PRELOAD_UNMETERED = 3
-        const val PRELOAD_METERED = 2
-        const val PRELOAD_METERED_BYTES = 1_500_000L
+        const val METERED_FOR_MS = 2_000L
+        const val LAUNCH_HEAD_START_MS = 1_500L
     }
 }

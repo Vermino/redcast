@@ -9,9 +9,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketException
+import kotlin.concurrent.thread
 
 class CastRelayTest {
 
@@ -89,6 +93,62 @@ class CastRelayTest {
         assertNull(relay.relayUrl("https://example.com/SomeClip.mp4"))
         assertNull(relay.relayUrl("$mediaBase/nested/SomeClip.mp4"))
         assertNotNull(relay.relayUrl("$mediaBase/SomeClip-poster.jpg"))
+    }
+
+    private fun connect(to: CastRelay = relay): Socket {
+        val port = Regex(":([0-9]+)/").find(to.relayUrl("$mediaBase/SomeClip.mp4")!!)!!.groupValues[1].toInt()
+        return Socket(InetAddress.getLoopbackAddress(), port).apply { soTimeout = 5_000 }
+    }
+
+    /** True once the relay has hung up on [socket]; a read that times out instead fails the test. */
+    private fun droppedBy(socket: Socket): Boolean = try {
+        socket.getInputStream().read() == -1
+    } catch (_: SocketException) {
+        true
+    }
+
+    @Test
+    fun dropsARequestThatTricklesIn() {
+        val quick = CastRelay(client, mediaBase, headTimeoutMs = 300)
+        quick.start(InetAddress.getLoopbackAddress())
+        try {
+            connect(quick).use { socket ->
+                // Each byte arrives well inside the read timeout; only the deadline catches this.
+                val sender = thread {
+                    runCatching {
+                        repeat(40) {
+                            socket.getOutputStream().apply { write('G'.code); flush() }
+                            Thread.sleep(50)
+                        }
+                    }
+                }
+                assertTrue(droppedBy(socket))
+                sender.join()
+            }
+        } finally {
+            quick.stop()
+        }
+    }
+
+    @Test
+    fun oneAddressCannotHoldEveryConnection() {
+        val idle = List(16) { connect() }
+        try {
+            // Give the relay a moment to have taken all sixteen.
+            Thread.sleep(200)
+            connect().use { assertTrue(droppedBy(it)) }
+        } finally {
+            idle.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun stoppingHangsUpOnOpenConnections() {
+        connect().use { socket ->
+            Thread.sleep(100)
+            relay.stop()
+            assertTrue(droppedBy(socket))
+        }
     }
 
     @Test

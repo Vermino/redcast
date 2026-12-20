@@ -1,5 +1,6 @@
 package com.oak404.redcast.ui
 
+import android.content.res.Configuration
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,11 +26,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -47,7 +54,10 @@ import com.oak404.redcast.data.aspectRatio
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
-/** The list layout: the card nearest the middle of the screen plays muted, in place. */
+/**
+ * The list layout: the card nearest the middle of the screen plays muted, in place. On a screen
+ * on its side a card is sized so the whole clip fits the height, and sits in the middle.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun InlineList(viewModel: MainViewModel, feed: Feed, gifs: List<IndexedValue<Gif>>, state: LazyListState) {
@@ -56,6 +66,14 @@ fun InlineList(viewModel: MainViewModel, feed: Feed, gifs: List<IndexedValue<Gif
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val currentGifs by rememberUpdatedState(gifs)
     val casting = deviceName != null
+    val configuration = LocalConfiguration.current
+    // From the screen, not the list: the list grows as the top bar slides away, and the cards
+    // shouldn't change size under the finger.
+    val sideways = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val density = LocalDensity.current
+    val cardLimit = remember(feed, sideways, configuration.screenHeightDp, density) {
+        mutableStateOf((configuration.screenHeightDp * SIDEWAYS_CARD).dp)
+    }
 
     val player = remember(feed) {
         RedcastApp.get(context).createPlayer().apply {
@@ -88,16 +106,27 @@ fun InlineList(viewModel: MainViewModel, feed: Feed, gifs: List<IndexedValue<Gif
         state = state,
         contentPadding = PaddingValues(4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().onSizeChanged { size ->
+            // Short windows and filter rows leave less than the nominal height. Leave
+            // room for the caption and don't grow cards when scrolling hides the bar.
+            if (sideways && size.height > 0) {
+                val available = with(density) { size.height.toDp() } - 36.dp
+                cardLimit.value = minOf(cardLimit.value, available.coerceAtLeast(48.dp))
+            }
+        },
     ) {
         // [place] is the card's place on screen; [feedIndex] its place in the feed, which is what
         // the player opens at. They differ once a clip in between is hidden or muted.
         itemsIndexed(gifs, key = { _, item -> item.value.id }) { place, (feedIndex, gif) ->
-            Column {
+            val size = if (!sideways) {
+                Modifier.fillMaxWidth().aspectRatio(gif.aspectRatio)
+            } else {
+                Modifier.height(cardLimit.value).aspectRatio(gif.aspectRatio, matchHeightConstraintsFirst = true)
+            }
+            val across = if (sideways) Alignment.CenterHorizontally else Alignment.Start
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = across) {
                 Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(gif.aspectRatio)
+                    size
                         .background(Color.Black)
                         .clickable { viewModel.openGif(feed, feedIndex) },
                 ) {
@@ -132,3 +161,6 @@ fun InlineList(viewModel: MainViewModel, feed: Feed, gifs: List<IndexedValue<Gif
 }
 
 private const val SETTLE_MS = 300L
+
+/** How much of a sideways screen's height a clip takes, leaving room for the bars and its caption. */
+private const val SIDEWAYS_CARD = 0.55f

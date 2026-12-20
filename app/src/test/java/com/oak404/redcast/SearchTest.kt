@@ -60,7 +60,7 @@ class SearchTest {
 
     @Test
     fun tasteHidesMutedClipsAndKeepsMutedTagsOutOfTheTopList() {
-        val taste = Taste(tagScores = mapOf("Gay" to 5.0, "Blonde" to 3.0), mutedWords = setOf("gay"))
+        val taste = Taste(baseTags = mapOf("Gay" to 5.0, "Blonde" to 3.0), mutedWords = setOf("gay"))
         assertTrue(taste.hides(gif("a", listOf("Blonde", "Gay"))))
         assertFalse(taste.hides(gif("b", listOf("Blonde"))))
         assertEquals(listOf("Blonde"), taste.topTags(5))

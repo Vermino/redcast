@@ -11,8 +11,8 @@ android {
         applicationId = "com.oak404.redcast"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     buildTypes {
@@ -33,6 +33,11 @@ android {
     // UI tests run the real app on the JVM under Robolectric, against a fake RedGIFs.
     testOptions { unitTests { isIncludeAndroidResources = true } }
 }
+
+// Versions are pinned in gradle.lockfile and every download is checked against
+// gradle/verification-metadata.xml, so a build can't quietly pick up a different library.
+// After changing a dependency, see "Dependencies" in the README.
+dependencyLocking { lockAllConfigurations() }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

@@ -1,0 +1,49 @@
+name: Android CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: redcast-android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Android tests and builds
+    runs-on: heavy-linux
+    timeout-minutes: 55
+    container:
+      image: node:24-trixie@sha256:be40f6a87b9b22215ddb20da0a2320a5c6d583fe3ee3b0024d9fa4f05b40c8fd
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Android and Robolectric prerequisites
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends unzip libfontconfig1 libfreetype6 fonts-dejavu-core
+      - uses: https://github.com/actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: https://github.com/android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+      - name: Run unit and Robolectric tests and build debug
+        run: |
+          set -eu
+          bash gradlew --no-daemon --max-workers=2 --console=plain \
+            -I .forgejo/maven-mirror.init.gradle.kts -Pkotlin.compiler.execution.strategy=in-process \
+            :app:testDebugUnitTest :app:assembleDebug
+          test -s app/build/test-results/testDebugUnitTest/TEST-com.oak404.redcast.ui.AppFlowTest.xml
+      # Use a fresh Gradle process for R8. The job has no release keys or publishing step.
+      - name: Verify release compilation and shrinking
+        run: |
+          bash gradlew --no-daemon --max-workers=2 --console=plain \
+            -I .forgejo/maven-mirror.init.gradle.kts -Pkotlin.compiler.execution.strategy=in-process \
+            :app:assembleRelease

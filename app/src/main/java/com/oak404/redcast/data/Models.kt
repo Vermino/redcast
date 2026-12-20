@@ -19,6 +19,10 @@ data class Gif(
     val description: String = "",
     /** When it was posted, in Unix seconds; 0 when unknown. */
     val created: Long = 0,
+    /** Whether it has sound; null when unknown, as for a clip saved before this was read. */
+    val hasAudio: Boolean? = null,
+    /** How often it has been watched; 0 when unknown. */
+    val views: Long = 0,
 ) {
     /** The API's own shape, so saved lists can be read back with [parseGif]. */
     fun toJson(): JSONObject = JSONObject()
@@ -33,6 +37,9 @@ data class Gif(
         .put("tags", JSONArray(tags))
         .put("description", description)
         .put("createDate", created)
+        // A null value leaves the key out, so unknown stays unknown when read back.
+        .put("hasAudio", hasAudio)
+        .put("views", views)
         .put(
             "urls",
             JSONObject()
@@ -60,7 +67,14 @@ data class Suggestion(val text: String, val isTag: Boolean, val clips: Long = 0)
 data class TrendingTag(val name: String, val count: Long)
 
 /** [relatedTags] are the tags the site says go with this listing, for narrowing it down. */
-data class GifPage(val gifs: List<Gif>, val pages: Int, val relatedTags: List<String> = emptyList())
+data class GifPage(
+    val gifs: List<Gif>,
+    val pages: Int,
+    val relatedTags: List<String> = emptyList(),
+    /** Useful results from one source while another is unavailable. Retry the same page. */
+    val retry: java.io.IOException? = null,
+    val explanations: Map<String, String> = emptyMap(),
+)
 
 /** A feed the app can page through. Each one maps to a single API listing. */
 sealed interface FeedSource {
@@ -117,9 +131,13 @@ sealed interface FeedSource {
         override val title = "My Mix"
     }
 
-    /** Clips like [gif]: the site's own picks, then clips with all of [tags]. */
-    data class Similar(val gif: Gif, val tags: List<String>) : FeedSource {
-        override val title = if (tags.isEmpty()) "More like this" else "Like this: ${tags.joinToString(" + ")}"
+    /** Service and tag matches ranked against the selected clip. */
+    data class Similar(val gif: Gif, val tags: List<String>, val discover: Boolean = false) : FeedSource {
+        override val title = when {
+            discover -> "Discover"
+            tags.isEmpty() -> "More like this"
+            else -> "Like this: ${tags.joinToString(" + ")}"
+        }
     }
 
     data class SavedList(val name: String) : FeedSource {
@@ -185,8 +203,23 @@ internal fun parseGif(json: JSONObject): Gif? {
         promoted = json.optBoolean("promoted", false),
         description = if (json.isNull("description")) "" else json.optString("description"),
         created = json.optLong("createDate"),
+        hasAudio = json.opt("hasAudio") as? Boolean,
+        views = json.optLong("views"),
     )
 }
+
+/**
+ * Whether every file this clip names is on RedGIFs, over https. The site's own listings always
+ * are; a file someone was handed to import could name anything, and the player would fetch it.
+ */
+internal fun Gif.hasSiteMedia(): Boolean = listOf(hdUrl, sdUrl, posterUrl, thumbnailUrl).all { url ->
+    if (url.isEmpty()) return@all true
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return@all false
+    val host = uri.host?.lowercase() ?: return@all false
+    uri.scheme == "https" && (host == MEDIA_DOMAIN || host.endsWith(".$MEDIA_DOMAIN"))
+}
+
+private const val MEDIA_DOMAIN = "redgifs.com"
 
 internal fun parseProfile(json: JSONObject) = Profile(
     userName = json.optString("username"),

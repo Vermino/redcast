@@ -2,6 +2,7 @@ package com.oak404.redcast.auth
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -25,7 +26,12 @@ class LoginActivity : ComponentActivity() {
             return
         }
 
+        // A password is typed here: keep it out of screenshots and the recent-apps view.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         webView = WebView(this)
+        // The page needs neither, and a sign-in page is no place for file access.
+        webView.settings.allowFileAccess = false
+        webView.settings.allowContentAccess = false
         setContentView(webView)
 
         CookieManager.getInstance().apply {

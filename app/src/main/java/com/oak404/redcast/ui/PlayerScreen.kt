@@ -1,5 +1,6 @@
 package com.oak404.redcast.ui
 
+import android.content.res.Configuration
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -26,6 +27,8 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowColumn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +36,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -44,8 +49,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -63,11 +78,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Snackbar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +97,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,18 +114,21 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.oak404.redcast.PreloadPolicy
 import com.oak404.redcast.R
 import com.oak404.redcast.RedcastApp
+import com.oak404.redcast.watchBuffer
 import com.oak404.redcast.data.Feed
+import com.oak404.redcast.data.FeedSource
 import com.oak404.redcast.data.Gif
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import coil.imageLoader
 import coil.request.ImageRequest
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val context = LocalContext.current
@@ -124,15 +143,29 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val scope = rememberCoroutineScope()
 
-    val pager = rememberPagerState(initialPage = startIndex) { gifs.size }
+    val casting = deviceName != null
+
+    // The feed applies the screen-shape and length filters, so the player walks the same list
+    // as the gallery. The clip on screen is pinned in it, so turning the phone or starting to
+    // cast doesn't pull it away mid-watch.
+    val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    LaunchedEffect(portrait) { viewModel.onScreenShape(portrait) }
+    var keepId by remember { mutableStateOf(gifs.getOrNull(startIndex)?.id) }
+    LaunchedEffect(feed, keepId) { feed.pin(keepId) }
+    DisposableEffect(feed) { onDispose { feed.pin(null) } }
+    val shown = remember(gifs) { gifs.withIndex().toList() }
+
+    val pager = rememberPagerState(initialPage = shown.indexOfFirst { it.index == startIndex }.coerceAtLeast(0)) { shown.size }
     val player = remember { RedcastApp.get(context).createPlayer() }
     val currentGifs by rememberUpdatedState(gifs)
-    var queuedCount by remember { mutableIntStateOf(0) }
+    // The clip the player is on. A page only takes the player once it has moved to that page's
+    // clip, so the new page's view never shows the frame the last clip left behind.
+    var playingId by remember { mutableStateOf<String?>(null) }
+    var atEnd by remember { mutableStateOf(false) }
     var muted by rememberSaveable { mutableStateOf(false) }
     var userPaused by rememberSaveable { mutableStateOf(false) }
     var firstSettle by remember { mutableStateOf(true) }
     var savingGif by remember { mutableStateOf<Gif?>(null) }
-    val settings by viewModel.library.settings.collectAsStateWithLifecycle()
     var sortHint by remember { mutableStateOf(!viewModel.library.sortHintSeen) }
     val lists by viewModel.library.lists.collectAsStateWithLifecycle()
     var screen by remember { mutableStateOf(IntSize.Zero) }
@@ -140,16 +173,24 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     var finger by remember { mutableStateOf(Offset.Zero) }
     val reach = with(LocalDensity.current) { SORT_REACH.toPx() }
     val targets = remember(lists.keys, screen) { sortTargets(lists.keys.toList(), screen.width, screen.height) }
+    // The feed index of the clip last settled on, to tell which way the viewer is going.
     var lastSettled by remember { mutableIntStateOf(startIndex) }
     var tagsFor by remember { mutableStateOf<Gif?>(null) }
+    var menuFor by remember { mutableStateOf<Gif?>(null) }
+    var explanation by remember { mutableStateOf<String?>(null) }
+    var overlay by remember { mutableStateOf<Overlay?>(null) }
 
-    val casting = deviceName != null
-    val autoscroll = viewModel.autoscroll
+    val settings by viewModel.library.settings.collectAsStateWithLifecycle()
+    val autoscroll = settings.autoscroll
 
     DisposableEffect(player) {
         var failuresInARow = 0
         var lastFinishedId: String? = null
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                atEnd = playbackState == Player.STATE_ENDED
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
@@ -157,13 +198,15 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                     // A looping clip ends over and over: watching it through counts once.
-                    val finished = currentGifs.getOrNull(oldPosition.mediaItemIndex) ?: return
+                    val finishedId = oldPosition.mediaItem?.mediaId
+                    val finished = currentGifs.firstOrNull { it.id == finishedId } ?: return
                     if (finished.id != lastFinishedId) viewModel.onClipFinished(finished)
                     lastFinishedId = finished.id
                 }
             }
 
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                playingId = item?.mediaId
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     scope.launch { pager.animateScrollToPage(player.currentMediaItemIndex) }
                 }
@@ -195,68 +238,90 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         }
     }
 
-    // The whole feed sits in one ExoPlayer playlist, which gives gapless advances and
-    // buffers the next clip early.
-    LaunchedEffect(gifs.size) {
-        if (gifs.size <= queuedCount) return@LaunchedEffect
-        val added = gifs.subList(queuedCount, gifs.size).map { mediaItem(it, viewModel.playbackUrl(it)) }
-        if (queuedCount == 0) {
-            player.setMediaItems(added, startIndex.coerceAtMost(added.lastIndex), 0L)
-            player.prepare()
-        } else {
-            player.addMediaItems(added)
-            if (player.playbackState == Player.STATE_ENDED) player.seekToNextMediaItem()
+    // The clips on screen sit in one ExoPlayer playlist, which gives gapless advances and buffers
+    // the next clip early. It follows the list as the feed grows and as clips drop out of it or
+    // come back when the phone turns, changing only what differs so the clip playing carries on.
+    LaunchedEffect(shown) {
+        if (shown.isEmpty()) {
+            player.clearMediaItems()
+            return@LaunchedEffect
         }
-        queuedCount = gifs.size
+        val item = { i: Int -> mediaItem(shown[i].value, viewModel.playbackUrl(shown[i].value)) }
+        if (player.mediaItemCount == 0) {
+            player.setMediaItems(shown.indices.map(item), pager.currentPage.coerceIn(shown.indices), 0L)
+            player.prepare()
+            return@LaunchedEffect
+        }
+        val ended = player.playbackState == Player.STATE_ENDED
+        syncPlaylist(player, shown.map { it.value.id }, item)
+        if (ended && player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
-    LaunchedEffect(pager.settledPage, gifs.isEmpty()) {
+    LaunchedEffect(pager.settledPage, shown.isEmpty()) {
         val page = pager.settledPage
-        if (gifs.isEmpty()) return@LaunchedEffect
+        val entry = shown.getOrNull(page) ?: return@LaunchedEffect
+        val gif = entry.value
         // A clip muted or hidden since this feed loaded is stepped over, in the direction of travel.
-        val forward = page >= lastSettled
-        lastSettled = page
-        if (!casting && viewModel.library.taste.value.hidesByRule(gifs[page])) {
+        val forward = entry.index >= lastSettled
+        lastSettled = entry.index
+        keepId = gif.id
+        if (!casting && viewModel.library.taste.value.hidesByRule(gif)) {
             val next = if (forward) page + 1 else page - 1
-            if (next in gifs.indices) {
+            if (next in shown.indices) {
                 pager.animateScrollToPage(next)
                 return@LaunchedEffect
             }
             if (forward) feed.loadMore()
         }
-        viewModel.onPlayerPosition(feed, page)
-        viewModel.onClipSeen(gifs[page])
-        val playing = player.currentMediaItemIndex
-        if (page != playing) {
+        viewModel.onPlayerPosition(feed, entry.index)
+        viewModel.onClipSeen(gif)
+        val playingNow = player.currentMediaItem?.mediaId
+        if (playingNow != gif.id) {
             if (!casting && player.currentPosition < SKIP_THRESHOLD_MS) {
-                gifs.getOrNull(playing)?.let(viewModel::onClipSkipped)
+                currentGifs.firstOrNull { it.id == playingNow }?.let(viewModel::onClipSkipped)
             }
-            player.seekTo(page, 0L)
+            val at = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == gif.id }
+            player.seekTo(at ?: page, 0L)
         }
-        if (page >= gifs.size - LOAD_AHEAD) feed.loadMore()
         // Reopening this screen shouldn't drag the TV back to where the phone last was.
         val userMoved = !firstSettle
         firstSettle = false
-        if (userMoved && casting && nowPlaying != null && nowPlaying?.gifId != gifs[page].id) {
-            cast.jumpTo(feed, page)
+        if (userMoved && casting && nowPlaying != null && nowPlaying?.gifId != gif.id) {
+            cast.jumpTo(feed, entry.index)
         }
     }
 
-    // Once this clip is playing, fetch the next few so swiping to them doesn't wait on the network.
-    LaunchedEffect(pager.settledPage, gifs.size, casting) {
-        if (casting || gifs.isEmpty()) return@LaunchedEffect
-        withTimeoutOrNull(PRELOAD_WAIT_MS) {
-            while (player.playbackState != Player.STATE_READY) delay(PRELOAD_POLL_MS)
-        }
-        viewModel.preloadAfter(gifs, pager.settledPage)
-        gifs.drop(pager.settledPage + 1).take(PRELOAD_POSTERS).forEach { gif ->
-            context.imageLoader.enqueue(ImageRequest.Builder(context).data(gif.posterUrl).build())
+    // Keep enough ahead to swipe into. With clips filtered out a page can add little, so this
+    // goes again as the feed grows until there's enough, it ends, or the feed holds.
+    LaunchedEffect(pager.settledPage, shown.size, gifs.size) {
+        if (gifs.isNotEmpty() && pager.settledPage >= shown.size - LOAD_AHEAD) feed.loadMore()
+    }
+
+    // Fetch the next few clips so swiping to them doesn't wait on the network, but only while the
+    // one settled on has buffer to spare.
+    val onScreen = shown.getOrNull(pager.settledPage)?.value?.id
+    val upcoming = remember(shown, pager.settledPage) {
+        shown.drop(pager.settledPage + 1).take(PreloadPolicy.LOOK_AHEAD).map { it.value }
+    }
+    LaunchedEffect(onScreen, upcoming, casting) {
+        if (casting || onScreen == null) return@LaunchedEffect viewModel.stopPreloading()
+        viewModel.holdPreloading(true)
+        var posters = viewModel.preloadAfter(upcoming)
+        watchBuffer(player, onScreen) { hasBuffer ->
+            viewModel.holdPreloading(!hasBuffer)
+            if (!hasBuffer) return@watchBuffer
+            posters.forEach { gif ->
+                context.imageLoader.enqueue(ImageRequest.Builder(context).data(gif.posterUrl).build())
+            }
+            posters = emptyList()
         }
     }
+
+    SdOnStall(player) { id -> currentGifs.firstOrNull { it.id == id } }
 
     // Follow the receiver as its queue moves on, so the phone shows what's on the TV.
     LaunchedEffect(nowPlaying?.gifId) {
-        val index = gifs.indexOfFirst { it.id == nowPlaying?.gifId }
+        val index = shown.indexOfFirst { it.value.id == nowPlaying?.gifId }
         if (index >= 0 && index != pager.currentPage) pager.animateScrollToPage(index)
     }
 
@@ -267,10 +332,10 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     LaunchedEffect(autoscroll, exhausted) {
         player.repeatMode = when {
             !autoscroll -> Player.REPEAT_MODE_ONE
-            exhausted -> Player.REPEAT_MODE_ALL
+            exhausted && feed.source != FeedSource.Mix -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
         }
-        cast.setAutoscroll(autoscroll)
+        cast.syncRepeatMode()
     }
     LaunchedEffect(muted) { player.volume = if (muted) 0f else 1f }
 
@@ -280,12 +345,26 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         onDispose { view.keepScreenOn = false }
     }
 
-    val current = gifs.getOrNull(pager.currentPage)
+    val currentEntry = shown.getOrNull(pager.currentPage)
+    val current = currentEntry?.value
     val goToNext: () -> Unit = {
         scope.launch {
-            if (pager.currentPage + 1 < gifs.size) pager.animateScrollToPage(pager.currentPage + 1)
+            if (pager.currentPage + 1 < shown.size) pager.animateScrollToPage(pager.currentPage + 1)
         }
     }
+    // Leaving the app shrinks the player into a window, which shows the clip and nothing else.
+    val inWindow = playerInWindow(
+        viewModel,
+        current,
+        playing = !userPaused && !viewModel.sleeping,
+        hasNext = pager.currentPage + 1 < shown.size,
+        onPlayPause = {
+            // Play in the window also calls off a sleep timer that has run out.
+            userPaused = !viewModel.sleeping && !userPaused
+            if (viewModel.sleeping) viewModel.setSleepTimer(null)
+        },
+        onNext = goToNext,
+    )
     val drop: () -> Unit = {
         val gif = sorting
         val target = targetAt(targets, finger.x, finger.y, reach)
@@ -301,18 +380,18 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         VerticalPager(
             state = pager,
             beyondViewportPageCount = 1,
-            key = { gifs[it].id },
+            key = { shown[it].value.id },
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            val gif = gifs[page]
+            val (feedIndex, gif) = shown[page]
             GifPage(
                 gif = gif,
-                player = player.takeIf { page == pager.settledPage && !casting },
+                player = player.takeIf { gif.id == playingId && !casting },
                 onTap = {
                     if (casting) cast.togglePlayback() else userPaused = !userPaused
                 },
                 onDoubleTap = {
-                    if (signedIn && gif.id !in likedIds) viewModel.toggleLike(gif, feed, page)
+                    if (!viewModel.isLiked(gif, likedIds, lists, signedIn)) viewModel.toggleLike(gif, feed, feedIndex)
                 },
                 onHold = { at ->
                     sorting = gif
@@ -324,7 +403,8 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
         }
 
         val paused = if (casting) nowPlaying?.paused == true else userPaused || viewModel.sleeping
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        val seam = PlayerSeam(viewModel, current, casting, show = { overlay = it })
+        if (!inWindow) Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -332,6 +412,7 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 IconButton(onClick = viewModel::back) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                 }
+                PlayerTopExtras(seam)
                 Text(
                     castProblem ?: deviceName?.let { "Playing on $it" }.orEmpty(),
                     color = Color.White,
@@ -341,11 +422,38 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                 )
                 CastButton(viewModel, onDark = true)
             }
+            feedWaitMessage(viewModel, feed)?.let { message ->
+                Text(
+                    message,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                        .background(Color.Black.copy(alpha = .75f), MaterialTheme.shapes.small)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
             if (viewModel.findingSimilar) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().testTag("finding-similar"))
             }
+            // FlowColumn wraps all actions together on a short screen.
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (sortHint) {
+                if (shown.isEmpty()) {
+                    Text("No clips match. Go back to the gallery.", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                } else if (viewModel.canUndoPass) {
+                    Snackbar(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(start = 12.dp, end = if (portrait) 68.dp else 120.dp),
+                        action = {
+                            TextButton(onClick = viewModel::undoPass) {
+                                Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
+                            }
+                        },
+                    ) { Text("Fewer clips like this in My Mix") }
+                } else if ((atEnd || casting && pager.settledPage == shown.lastIndex) && exhausted && autoscroll && feed.source == FeedSource.Mix) {
+                    Snackbar(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(start = 12.dp, end = 68.dp),
+                        action = { TextButton(onClick = { viewModel.widenFromPlayer(feed) }) { Text("Explore more") } },
+                    ) { Text("You're caught up") }
+                } else if (sortHint) {
                     Text(
                         "Hold a clip to sort it into a list.",
                         color = Color.White,
@@ -363,17 +471,21 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                         modifier = Modifier.align(Alignment.Center).size(72.dp),
                     )
                 }
-                Column(
+                // The timeline takes a full touch target. Wrap the rail on short screens.
+                FlowColumn(
                     Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
                 ) {
-                    if (current != null && signedIn) {
-                        val liked = current.id in likedIds
+                    if (current != null) {
+                        // Always there: signed out, a like stays on the phone and still teaches My Mix.
+                        val liked = viewModel.isLiked(current, likedIds, lists, signedIn)
                         OverlayButton(
-                            if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            if (liked) Icons.Default.ThumbUp else Icons.Outlined.ThumbUp,
                             if (liked) "Unlike" else "Like",
                             tint = if (liked) MaterialTheme.colorScheme.primary else Color.White,
-                        ) { viewModel.toggleLike(current, feed, pager.currentPage) }
+                        ) { viewModel.toggleLike(current, feed, currentEntry.index) }
+                        OverlayButton(Icons.Default.BookmarkBorder, "Save to a list") { savingGif = current }
                     }
                     if (!casting) {
                         OverlayButton(
@@ -390,24 +502,36 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
                     OverlayButton(
                         if (autoscroll) Icons.Default.SwipeUp else Icons.Default.Repeat,
                         if (autoscroll) "Autoscroll on, tap to loop this video" else "Looping, tap for autoscroll",
-                    ) { viewModel.autoscroll = !autoscroll }
+                    ) { viewModel.updateSettings { it.copy(autoscroll = !it.autoscroll) } }
                     if (current != null) {
-                        ClipMenu(
-                            viewModel,
-                            current,
-                            goToNext,
-                            onSave = { savingGif = current },
-                            onTags = { tagsFor = current },
-                        )
+                        OverlayButton(Icons.Default.AutoAwesomeMotion, "Similar clips") {
+                            overlay = { dismiss ->
+                                SimilarPanel(
+                                    viewModel, current, watchingId = keepId,
+                                    onPick = { viewModel.playNext(feed, it, keepId) },
+                                    onDismiss = dismiss,
+                                )
+                            }
+                        }
+                        OverlayButton(Icons.Default.MoreVert, "More options") { menuFor = current }
                     }
+                    PlayerRailExtras(seam)
                 }
             }
             if (current != null) {
                 ClipDetails(viewModel, current, goToNext)
             }
-            if (!casting) PlaybackProgress(player)
+            if (current != null) {
+                PlaybackTimeline(player, cast, current.id, casting) { step ->
+                    val next = pager.settledPage + step
+                    if (next in shown.indices) scope.launch { pager.animateScrollToPage(next) }
+                }
+            }
         }
     }
+
+    // Sheets and dialogs wait for the full screen; what was open is still open there.
+    if (inWindow) return
 
     sorting?.let { gif ->
         SortOverlay(gif, targets, finger, reach)
@@ -420,6 +544,34 @@ fun PlayerScreen(viewModel: MainViewModel, feed: Feed, startIndex: Int) {
     tagsFor?.let { gif ->
         TagsDialog(viewModel, gif, goToNext, onDismiss = { tagsFor = null })
     }
+
+    menuFor?.let { gif ->
+        ClipSheet(
+            viewModel,
+            gif,
+            goToNext,
+            onSave = { savingGif = gif },
+            onTags = { tagsFor = gif },
+            onWhy = if (feed.source == FeedSource.Mix) ({ explanation = feed.why(gif.id) }) else null,
+            onDismiss = { menuFor = null },
+        )
+    }
+    explanation?.let { reason ->
+        AlertDialog(
+            onDismissRequest = { explanation = null },
+            title = { Text("Why this clip?") },
+            text = { Text(reason) },
+            dismissButton = { TextButton(onClick = { explanation = null }) { Text("Close") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    explanation = null
+                    viewModel.openSettings(SettingsPage.Interests)
+                }) { Text("Tune My Mix") }
+            },
+        )
+    }
+
+    overlay?.invoke { overlay = null }
 }
 
 /** Hold-to-sort: collection bubbles around the screen, with the held clip under the finger. */
@@ -581,44 +733,71 @@ private fun TagsDialog(viewModel: MainViewModel, gif: Gif, goToNext: () -> Unit,
     )
 }
 
+/** Everything else for a clip, as a sheet from the bottom: within reach, and it doesn't cover the clip's top. */
 @Composable
-private fun ClipMenu(
+private fun ClipSheet(
     viewModel: MainViewModel,
     gif: Gif,
     goToNext: () -> Unit,
     onSave: () -> Unit,
     onTags: () -> Unit,
+    onWhy: (() -> Unit)?,
+    onDismiss: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        OverlayButton(Icons.Default.MoreVert, "More options") { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            fun item(label: String, action: () -> Unit): @Composable () -> Unit = {
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        open = false
-                        action()
-                    },
-                )
+    Sheet(onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
+            @Composable
+            fun item(icon: ImageVector, label: String, action: () -> Unit) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            action()
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = null)
+                    Spacer(Modifier.width(16.dp))
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            item("More like this") { viewModel.openSimilar(gif) }()
-            item("Save to a list") { onSave() }()
-            HorizontalDivider()
-            item("Hide this video") {
+            item(Icons.Default.AutoAwesome, "More like this") { viewModel.openSimilar(gif) }
+            if (onWhy != null) item(Icons.Default.Info, "Why this clip?", onWhy)
+            item(Icons.Default.ThumbDown, "Not interested") {
+                viewModel.notInterested(gif)
+                goToNext()
+            }
+            item(Icons.Default.BookmarkBorder, "Save to a list") { onSave() }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            item(Icons.Default.VisibilityOff, "Hide this video") {
                 viewModel.hideGif(gif)
                 goToNext()
-            }()
-            item("Hide ${gif.userName}") {
+            }
+            item(Icons.Default.Block, "Hide ${gif.userName}") {
                 viewModel.hideCreator(gif.userName)
                 goToNext()
-            }()
-            if (gif.tags.isNotEmpty()) item("Mute or hide a tag") { onTags() }()
-            HorizontalDivider()
-            SLEEP_MINUTES.forEach { minutes ->
-                item("Sleep in $minutes minutes") { viewModel.setSleepTimer(minutes) }()
             }
-            item("Cancel sleep timer") { viewModel.setSleepTimer(null) }()
+            if (gif.tags.isNotEmpty()) item(Icons.AutoMirrored.Filled.Label, "Mute or hide a tag") { onTags() }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Row(Modifier.padding(start = 20.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Bedtime, contentDescription = null)
+                Spacer(Modifier.width(16.dp))
+                Text("Sleep timer")
+            }
+            Row(
+                Modifier.padding(start = 60.dp, end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                (listOf<Int?>(null) + SLEEP_MINUTES).forEach { minutes ->
+                    FilterChip(
+                        selected = viewModel.sleepMinutes == minutes,
+                        onClick = { viewModel.setSleepTimer(minutes) },
+                        label = { Text(minutes?.let { "$it min" } ?: "Off") },
+                    )
+                }
+            }
         }
     }
 }
@@ -696,18 +875,27 @@ private fun GifPage(
         onDispose { player?.removeListener(listener) }
     }
 
+    // A disabled timeline lets the pager handle vertical swipes. Keep the same strip
+    // out of tap, like and hold-to-save gestures even when it has no seek handler.
+    val density = LocalDensity.current
+    val reserved = WindowInsets.safeDrawing.getBottom(density) + with(density) { TimelineHeight.roundToPx() }
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
             // A long press here only stops the hold from also counting as a tap.
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { tap() }, onDoubleTap = { doubleTap() }, onLongPress = {})
+            .pointerInput(reserved) {
+                detectTapGestures(
+                    onTap = { if (it.y < size.height - reserved) tap() },
+                    onDoubleTap = { if (it.y < size.height - reserved) doubleTap() },
+                    onLongPress = {},
+                )
             }
             // Holding still is sort; lifting or moving first (the pager's swipe) is not.
-            .pointerInput(Unit) {
+            .pointerInput(reserved) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.position.y >= size.height - reserved) return@awaitEachGesture
                     var endedEarly = false
                     withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         waitForUpOrCancellation()
@@ -761,17 +949,26 @@ private fun OverlayButton(
     }
 }
 
-@Composable
-private fun PlaybackProgress(player: Player) {
-    var progress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(player) {
-        while (true) {
-            val duration = player.duration
-            progress = if (duration > 0) player.currentPosition.toFloat() / duration else 0f
-            delay(PROGRESS_TICK_MS)
-        }
+/**
+ * Makes [player]'s playlist hold [ids] in that order, changing only what differs so the clip
+ * playing isn't reloaded. [item] builds the media item for the clip at an index in [ids].
+ */
+private fun syncPlaylist(player: Player, ids: List<String>, item: (Int) -> MediaItem) {
+    val queued = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+    // The usual case: the feed loaded another page.
+    if (ids.size >= queued.size && ids.subList(0, queued.size) == queued) {
+        if (ids.size > queued.size) player.addMediaItems((queued.size until ids.size).map(item))
+        return
     }
-    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+    val wanted = ids.toHashSet()
+    for (i in queued.indices.reversed()) {
+        if (queued[i] !in wanted) player.removeMediaItem(i)
+    }
+    ids.forEachIndexed { i, id ->
+        if (i < player.mediaItemCount && player.getMediaItemAt(i).mediaId == id) return@forEachIndexed
+        val at = (i until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id }
+        if (at != null) player.moveMediaItem(at, i) else player.addMediaItem(i, item(i))
+    }
 }
 
 private fun mediaItem(gif: Gif, url: String): MediaItem =
@@ -782,10 +979,6 @@ private const val KEPT_FLASH_MS = 1_200L
 private val SORT_BUBBLE = 92.dp
 private val SORT_THUMB = 72.dp
 private val SORT_REACH = 56.dp
-private const val PROGRESS_TICK_MS = 200L
 private const val SKIP_THRESHOLD_MS = 3_000L
 private val SLEEP_MINUTES = listOf(15, 30, 60)
 private const val MAX_FAILURES_IN_A_ROW = 5
-private const val PRELOAD_WAIT_MS = 4_000L
-private const val PRELOAD_POLL_MS = 200L
-private const val PRELOAD_POSTERS = 3
