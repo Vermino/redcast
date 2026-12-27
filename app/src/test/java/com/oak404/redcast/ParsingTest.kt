@@ -39,6 +39,26 @@ class ParsingTest {
     }
 
     @Test
+    fun readsSoundAndViewsAndKeepsUnknownSoundUnknown() {
+        val loud = parseGif(gifJson().put("hasAudio", true).put("views", 1200))!!
+        assertEquals(true, loud.hasAudio)
+        assertEquals(1200L, loud.views)
+        assertEquals(false, parseGif(gifJson().put("hasAudio", false))!!.hasAudio)
+        // A reply that doesn't say, or says something else, and a clip saved by an older build.
+        val unsaid = parseGif(gifJson())!!
+        assertNull(unsaid.hasAudio)
+        assertEquals(0L, unsaid.views)
+        assertNull(parseGif(gifJson().put("hasAudio", JSONObject.NULL))!!.hasAudio)
+        assertNull(parseGif(gifJson().put("hasAudio", "yes"))!!.hasAudio)
+        // Saving and reading back keeps all three apart.
+        for (gif in listOf(loud, loud.copy(hasAudio = false), unsaid)) {
+            val read = parseGif(JSONObject(gif.toJson().toString()))!!
+            assertEquals(gif.hasAudio, read.hasAudio)
+            assertEquals(gif.views, read.views)
+        }
+    }
+
+    @Test
     fun skipsImagesAndGalleries() {
         assertNull(parseGif(gifJson().put("type", 2)))
         assertNull(parseGif(gifJson().put("gallery", "g1")))

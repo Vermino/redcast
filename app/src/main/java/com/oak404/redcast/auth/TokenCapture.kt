@@ -16,7 +16,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Picks up the API token the real site attaches to its own requests.
  *
  * Login is a hosted page behind a Cloudflare captcha, so it has to run in a browser. A small
- * script at document start watches the site's outgoing Authorization headers and posts the
+ * script at document start watches the site's outgoing Authorization headers (on XMLHttpRequest
+ * and on fetch, whichever the site uses) and posts the
  * bearer token back. Both the script and its message channel are limited to the site's origin,
  * so pages on other origins inside the WebView can't reach them.
  */
@@ -41,6 +42,27 @@ object TokenCapture {
     if (String(name).toLowerCase() === 'authorization') report(value);
     return setHeader.apply(this, arguments);
   };
+  // The same for fetch, whose headers come as a Headers, a list of pairs or a plain object.
+  function authIn(headers) {
+    if (!headers) return null;
+    if (typeof headers.get === 'function') return headers.get('authorization');
+    var pairs = Array.isArray(headers) ? headers : Object.keys(headers).map(function (key) {
+      return [key, headers[key]];
+    });
+    for (var i = 0; i < pairs.length; i++) {
+      if (String(pairs[i][0]).toLowerCase() === 'authorization') return pairs[i][1];
+    }
+    return null;
+  }
+  var send = window.fetch;
+  if (typeof send === 'function') {
+    window.fetch = function (input, init) {
+      try {
+        report(authIn(init && init.headers) || authIn(input && input.headers));
+      } catch (e) {}
+      return send.apply(this, arguments);
+    };
+  }
 })();
 """
 
